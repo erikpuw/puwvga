@@ -104,12 +104,12 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
         }
     }
 
-    // Collapsible Legacy Settings (NVIDIA DRS)
+    // Collapsible Legacy Settings
     let legacy_count = state.settings_3d.iter().filter(|s| s.is_legacy).count();
     if legacy_count > 0 {
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            section_header(ui, p, "Legacy Settings (NVIDIA DRS)");
+            section_header(ui, p, "Legacy Settings");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let btn_label = if state.show_legacy_nv {
                     tr(lang, TextKey::HideLegacy).to_string()
@@ -166,9 +166,9 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
         .first()
         .map(|s| s.section.clone())
         .unwrap_or_else(|| match gpu.vendor {
-            Vendor::Nvidia => "NVIDIA Video (nvapi64.dll)".into(),
-            Vendor::Intel => "Intel Video Processing (IGCL)".into(),
-            Vendor::Amd => "AMD Video (ADLX)".into(),
+            Vendor::Nvidia => "NVIDIA Video".into(),
+            Vendor::Intel => "Intel Video Processing".into(),
+            Vendor::Amd => "AMD Video".into(),
         });
     section_header(ui, p, &video_section);
 

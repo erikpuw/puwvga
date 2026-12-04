@@ -609,8 +609,8 @@ pub fn build_nvidia_3d_descriptors(
         },
     ]);
 
-    let main_sec = "NVIDIA Driver Settings (DRS · nvdrsdb.bin)";
-    let legacy_sec = "Legacy Settings (NVIDIA DRS)";
+    let main_sec = "NVIDIA Driver Settings";
+    let legacy_sec = "Legacy Settings";
     items
         .into_iter()
         .map(|it| SettingDescriptor {

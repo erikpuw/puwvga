@@ -222,14 +222,14 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
                 (Vendor::Nvidia, _) => ("G-SYNC / Adaptive Sync", None),
                 (Vendor::Intel, true) => (
                     "Variable Refresh Rate (VRR)",
-                    Some("Intel IGCL không có API bật/tắt VRR theo màn hình. Bật trong Windows: Cài đặt > Màn hình > Đồ họa."),
+                    Some("Driver Intel không cho bật/tắt VRR theo màn hình. Bật trong Windows: Cài đặt > Màn hình > Đồ họa."),
                 ),
                 (Vendor::Intel, false) => (
                     "Variable Refresh Rate (VRR)",
-                    Some("Intel IGCL has no per-display VRR switch. Use Windows Settings > Display > Graphics."),
+                    Some("The Intel driver has no per-display VRR switch. Use Windows Settings > Display > Graphics."),
                 ),
-                (Vendor::Amd, true) => ("AMD FreeSync", Some("Chưa nối FreeSync qua ADL.")),
-                (Vendor::Amd, false) => ("AMD FreeSync", Some("FreeSync is not wired to ADL yet.")),
+                (Vendor::Amd, true) => ("AMD FreeSync", Some("Chưa hỗ trợ bật/tắt FreeSync.")),
+                (Vendor::Amd, false) => ("AMD FreeSync", Some("FreeSync switching is not supported yet.")),
             };
             setting_card_with_icon(
                 ui,
@@ -255,9 +255,9 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
                     IconKind::Sliders,
                     "Display Sharpness",
                     if is_vi {
-                        "Độ sắc nét hình ảnh qua Intel IGCL"
+                        "Độ sắc nét hình ảnh"
                     } else {
-                        "Intel IGCL display sharpening"
+                        "Display sharpening"
                     },
                     None,
                     |ui| {
@@ -298,9 +298,9 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
 
     // Multi-Display Spanning section (NVIDIA Mosaic/Surround · Intel Combined Display · AMD Eyefinity)
     let span_title = match gpu.vendor {
-        Vendor::Nvidia => "NVIDIA Mosaic / Surround (nvapi64.dll · NvAPI_Mosaic_SetDisplayGrids)",
-        Vendor::Intel => "Intel Combined Display / Collage (ControlLib.dll · ctlGetSetCombinedDisplay)",
-        Vendor::Amd => "AMD Eyefinity SLS (atiadlxx.dll · ADLX Eyefinity)",
+        Vendor::Nvidia => "NVIDIA Mosaic / Surround",
+        Vendor::Intel => "Intel Combined Display / Collage",
+        Vendor::Amd => "AMD Eyefinity SLS",
     };
     section_header(
         ui,

@@ -414,7 +414,7 @@ pub fn default_amd_values() -> BTreeMap<String, SettingValue> {
 
 pub fn build_amd_3d_descriptors(cache: &BTreeMap<String, SettingValue>) -> Vec<SettingDescriptor> {
     let get = |id: &str, def: SettingValue| cache.get(id).cloned().unwrap_or(def);
-    let sec = "AMD 3D Gaming (ADLX)";
+    let sec = "AMD 3D Gaming";
     vec![
         SettingDescriptor {
             id: "amd.anti_lag".into(),
@@ -587,7 +587,7 @@ pub fn build_amd_video_descriptors(
     cache: &BTreeMap<String, SettingValue>,
 ) -> Vec<SettingDescriptor> {
     let get = |id: &str, def: SettingValue| cache.get(id).cloned().unwrap_or(def);
-    let sec = "AMD Video (ADLX)";
+    let sec = "AMD Video";
     vec![
         SettingDescriptor {
             id: "amd.video_profile".into(),

@@ -336,9 +336,9 @@ fn find(features: &[Feature], spec: &Spec) -> Option<usize> {
 pub fn list(fns: &IgclFeatureFns, dev: CtlDeviceAdapterHandle, video: bool) -> Vec<SettingDescriptor> {
     let features = read_caps(fns, dev, video);
     let section = if video {
-        "Intel Video Processing (IGCL · ctlGetSetVideoProcessingFeature)"
+        "Intel Video Processing"
     } else {
-        "Intel 3D Features (IGCL · ctlGetSet3DFeature)"
+        "Intel 3D Features"
     };
     let states: Vec<Option<State>> = features.iter().map(|f| getset(fns, dev, f, None).ok()).collect();
     SPECS

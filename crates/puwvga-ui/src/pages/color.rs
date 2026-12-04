@@ -257,7 +257,7 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
             IconKind::Toggle,
             "Dynamic Contrast Enhancement (LACE)",
             if is_vi {
-                "Tự cân bằng tương phản cục bộ trên Intel IGCL"
+                "Tự cân bằng tương phản cục bộ"
             } else {
                 "Intel Local Adaptive Contrast Enhancement"
             },
@@ -279,7 +279,7 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
             IconKind::Sliders,
             "Color Temperature",
             if is_vi {
-                "Nhiệt độ màu (Kelvin) trên AMD ADLX"
+                "Nhiệt độ màu (Kelvin)"
             } else {
                 "Display color temperature (Kelvin)"
             },
