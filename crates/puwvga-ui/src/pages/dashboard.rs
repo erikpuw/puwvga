@@ -110,10 +110,10 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
             None,
             |ui| {
                 egui::ComboBox::from_id_salt("dash_mux")
-                    .selected_text(mux_label(selected))
+                    .selected_text(mux_label(selected, is_vi))
                     .show_ui(ui, |ui| {
                         for m in [MuxMode::Automatic, MuxMode::HybridOptimus, MuxMode::DiscreteGpuOnly] {
-                            ui.selectable_value(&mut selected, m, mux_label(m));
+                            ui.selectable_value(&mut selected, m, mux_label(m, is_vi));
                         }
                     });
             },
@@ -123,9 +123,9 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
             state.set_toast(if !puwvga_win32::open_nvidia_control_panel() {
                 if is_vi { "Không mở được NVIDIA Control Panel".to_string() } else { "Could not open NVIDIA Control Panel".to_string() }
             } else if is_vi {
-                format!("Chọn \"{}\" trong Manage Display mode rồi bấm Apply", mux_label(selected))
+                format!("Chọn \"{}\" trong Manage Display mode rồi bấm Apply", mux_label(selected, false))
             } else {
-                format!("Pick \"{}\" under Manage Display mode, then Apply", mux_label(selected))
+                format!("Pick \"{}\" under Manage Display mode, then Apply", mux_label(selected, false))
             });
         }
     } else if let Some(gpu) = adapters.first() {
@@ -233,10 +233,12 @@ fn render_gpu_panel(
         });
 }
 
-fn mux_label(mode: MuxMode) -> &'static str {
-    match mode {
-        MuxMode::Automatic => "Automatic Select",
-        MuxMode::HybridOptimus => "Optimus (iGPU + dGPU)",
-        MuxMode::DiscreteGpuOnly => "Discrete GPU Only",
+fn mux_label(mode: MuxMode, is_vi: bool) -> &'static str {
+    match (mode, is_vi) {
+        (MuxMode::Automatic, true) => "Chọn tự động",
+        (MuxMode::Automatic, false) => "Automatic Select",
+        (MuxMode::HybridOptimus, _) => "Optimus (iGPU + dGPU)",
+        (MuxMode::DiscreteGpuOnly, true) => "Chỉ dùng GPU NVIDIA",
+        (MuxMode::DiscreteGpuOnly, false) => "Discrete NVIDIA GPU Only",
     }
 }
