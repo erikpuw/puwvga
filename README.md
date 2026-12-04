@@ -32,7 +32,7 @@
 | **Độ phân giải** | Đổi độ phân giải và tần số quét qua Windows CCD, tự hoàn tác sau 15 giây nếu chưa xác nhận. |
 | **Scaling, Sharpness** | Intel: Scaling, Retro/Integer Scaling và Sharpness qua IGCL. NVIDIA và AMD: Scaling qua Windows CCD. |
 | **G-SYNC** | Bật tắt G-SYNC toàn cục qua DRS (`VRR_MODE`). |
-| **Thiết lập 3D NVIDIA** | Ghi thẳng vào DRS với ID và giá trị đã đối chiếu từ chính driver: VSync, Low Latency, Max FPS, Background FPS, Power management, Texture filtering, Anisotropic, Threaded Optimization, Shader Cache, FXAA, DLSS Override (preset, Super Resolution, Frame Generation). |
+| **Thiết lập 3D NVIDIA** | Ghi thẳng vào DRS với ID và giá trị đã đối chiếu từ chính driver: VSync, Low Latency (Off/On/Ultra), Max FPS, Background FPS, Power management, Texture filtering, Anisotropic, Threaded Optimization, Shader Cache, FXAA, DLSS Override (preset, Super Resolution, Frame Generation), CUDA Sysmem Fallback, Smooth Motion, RTX Dynamic Vibrance. Các mục bị driver giấu khỏi cặp hàm DRS công khai được đọc ghi qua cặp `GetSetting`/`SetSetting` mà NVIDIA Profile Inspector dùng, không cần NVIDIA App hay quyền admin. |
 | **Thiết lập 3D Intel** | Đọc cờ hỗ trợ từ phần cứng cho Flip Mode/VSync, Low Latency, Frame Limit, CMAA, Adaptive Tessellation, Sharpening, Endurance Gaming và nhóm Video Processing. |
 | **Tự áp màu** | Tác vụ Task Scheduler `puwvga_ApplyColor` chạy `puwvga.exe --apply-only` khi đăng nhập hoặc mở khóa máy, áp màu xong thoát ngay. |
 | **Song ngữ, sáng tối** | Tiếng Việt / English đổi ngay trong Cài đặt. Giao diện sáng tối theo Windows 11. |
@@ -45,7 +45,7 @@ Những mục dưới đây hiện trong giao diện nhưng chưa ghi xuống dr
 - **Ghép màn hình** (NVIDIA Mosaic, Intel Combined Display, AMD Eyefinity): mới có phần xem trước bố cục. Lệnh ghép qua driver đang khóa vì chưa thử trên máy nhiều màn hình.
 - **VRR trên Intel, FreeSync trên AMD**: chưa có API bật tắt, đang khóa.
 - **AMD**: phần màu viết theo ADL SDK nhưng chưa thử trên máy AMD thật. Thiết lập 3D và Video của AMD mới chỉ lưu trong preset.
-- **Một số mục NVIDIA** như Smooth Motion, DSR, RTX HDR, RTX Dynamic Vibrance và nhóm Video: mới chỉ lưu trong preset.
+- **Một số mục NVIDIA** như DSR, RTX HDR và nhóm Video: mới chỉ lưu trong preset.
 
 ## Ảnh chụp
 

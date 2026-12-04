@@ -71,7 +71,10 @@ pub fn drs_id_for_setting(setting_id: &str) -> Option<u32> {
         "nv.dlss_preset" => Some(DRS_DLSS_SR_PRESET),
         "nv.dlss_fg" => Some(DRS_DLSSG_MULTI_FRAME_COUNT),
         "nv.dlss_sr" => Some(DRS_DLSS_SR_MODE),
-        "nv.low_latency" => Some(DRS_PRERENDER_LIMIT),
+        "nv.low_latency" => Some(DRS_LOW_LATENCY_CPL_STATE),
+        "nv.cuda_fallback" => Some(DRS_CUDA_SYSMEM_FALLBACK),
+        "nv.smooth_motion" => Some(DRS_SMOOTH_MOTION),
+        "nv.rtx_dyn_vibrance" => Some(DRS_RTX_DYNAMIC_VIBRANCE),
         "nv.max_fps" => Some(DRS_MAX_FRAME_RATE),
         "nv.power_mode" => Some(DRS_POWER_MANAGEMENT),
         "nv.shader_cache" => Some(DRS_SHADER_CACHE_SIZE),
@@ -85,15 +88,6 @@ pub fn drs_id_for_setting(setting_id: &str) -> Option<u32> {
         "nv.tex_trilinear" => Some(DRS_TEX_TRILINEAR_OPT),
         "nv.threaded_opt" => Some(DRS_THREADED_OPT),
         _ => None,
-    }
-}
-
-/// The driver does not expose a DRS key that matches this control, so it stays read-only
-/// rather than writing a guessed ID.
-fn unverified_drs_lock() -> SettingLockReason {
-    SettingLockReason {
-        vi: "Driver NVIDIA hiện tại không có khóa DRS khớp với mục này".into(),
-        en: "The current NVIDIA driver exposes no matching DRS key for this control".into(),
     }
 }
 
@@ -188,9 +182,9 @@ pub fn build_nvidia_3d_descriptors(
             is_legacy: false,
             label_vi: "Low Latency Mode".into(),
             label_en: "Low Latency Mode".into(),
-            desc_vi: "Giới hạn 1 khung hình chờ CPU → GPU (Off / On)".into(),
-            desc_en: "Limit pre-rendered frames in render queue to 1 (Off / On)".into(),
-            control: SettingControl::Enum(vec![opt(0, "Off"), opt(1, "On")]),
+            desc_vi: "On: giới hạn 1 khung hình chờ CPU → GPU. Ultra: thêm giới hạn khung hình độ trễ thấp".into(),
+            desc_en: "On: limit the render queue to 1 frame. Ultra: also enables the low latency frame limiter".into(),
+            control: SettingControl::Enum(vec![opt(0, "Off"), opt(1, "On"), opt(2, "Ultra")]),
             value: get("nv.low_latency", SettingValue::EnumId(0)),
             default_value: SettingValue::EnumId(0),
             supported: true,
@@ -240,13 +234,13 @@ pub fn build_nvidia_3d_descriptors(
             desc_en: "Control system memory fallback when VRAM is full".into(),
             control: SettingControl::Enum(vec![
                 opt(0, "Driver Default"),
-                opt(1, "Prefer No Sysmem Fallback"),
-                opt(2, "Prefer Sysmem Fallback"),
+                opt(2, "Prefer No Sysmem Fallback"),
+                opt(1, "Prefer Sysmem Fallback"),
             ]),
             value: get("nv.cuda_fallback", SettingValue::EnumId(0)),
             default_value: SettingValue::EnumId(0),
-            supported: false,
-            lock_reason: Some(unverified_drs_lock()),
+            supported: true,
+            lock_reason: None,
         },
         SettingDescriptor {
             id: "nv.dsr_factors".into(),

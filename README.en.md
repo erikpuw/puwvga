@@ -32,7 +32,7 @@
 | **Resolution** | Changes resolution and refresh rate through Windows CCD, with a 15-second auto-revert if you don't confirm. |
 | **Scaling, Sharpness** | Intel: scaling, Retro/Integer Scaling and sharpness through IGCL. NVIDIA and AMD: scaling through Windows CCD. |
 | **G-SYNC** | Turns global G-SYNC on or off through DRS (`VRR_MODE`). |
-| **NVIDIA 3D settings** | Written straight to DRS, with IDs and values checked against the driver itself: VSync, Low Latency, Max FPS, Background FPS, power management, texture filtering, anisotropic filtering, Threaded Optimization, Shader Cache, FXAA, DLSS Override (preset, Super Resolution, Frame Generation). |
+| **NVIDIA 3D settings** | Written straight to DRS, with IDs and values checked against the driver itself: VSync, Low Latency (Off/On/Ultra), Max FPS, Background FPS, power management, texture filtering, anisotropic filtering, Threaded Optimization, Shader Cache, FXAA, DLSS Override (preset, Super Resolution, Frame Generation), CUDA Sysmem Fallback, Smooth Motion, RTX Dynamic Vibrance. Settings the driver hides from the public DRS calls are read and written through the `GetSetting`/`SetSetting` pair NVIDIA Profile Inspector uses, with no NVIDIA App and no admin rights. |
 | **Intel 3D settings** | Reads hardware capability flags for Flip Mode/VSync, Low Latency, Frame Limit, CMAA, Adaptive Tessellation, Sharpening, Endurance Gaming and the Video Processing group. |
 | **Auto-apply color** | The `puwvga_ApplyColor` Task Scheduler task runs `puwvga.exe --apply-only` on logon and unlock, applies color and exits. |
 | **Two languages, light and dark** | Switch between Tiếng Việt and English in Settings. Light and dark theme follow Windows 11. |
@@ -45,7 +45,7 @@ These show up in the UI but are not written to the driver yet, or have not been 
 - **Display spanning** (NVIDIA Mosaic, Intel Combined Display, AMD Eyefinity): layout preview only. The driver spanning call is locked until it is tested on a multi-monitor machine.
 - **Intel VRR, AMD FreeSync**: no switch API wired yet, locked.
 - **AMD**: color follows the ADL SDK but has not been tested on AMD hardware. AMD 3D and Video settings are only stored in the preset.
-- **Some NVIDIA items** such as Smooth Motion, DSR, RTX HDR, RTX Dynamic Vibrance and the Video group: only stored in the preset.
+- **Some NVIDIA items** such as DSR, RTX HDR and the Video group: only stored in the preset.
 
 ## Screenshots
 

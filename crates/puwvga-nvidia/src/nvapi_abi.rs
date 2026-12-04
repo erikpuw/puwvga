@@ -28,13 +28,29 @@ pub const NVAPI_DRS_DESTROY_SESSION: u32 = 0xDAD9_CFF8;
 pub const NVAPI_DRS_LOAD_SETTINGS: u32 = 0x375D_BD6B;
 pub const NVAPI_DRS_SAVE_SETTINGS: u32 = 0xFCBC_7E14;
 pub const NVAPI_DRS_GET_BASE_PROFILE: u32 = 0xDA84_66A0;
-pub const NVAPI_DRS_GET_SETTING: u32 = 0x73BF_8338;
-pub const NVAPI_DRS_SET_SETTING: u32 = 0x577D_D202;
+/// Get/SetSetting entry points that also see the settings the driver hides from the public
+/// pair (Ultra low latency, CUDA sysmem fallback, Smooth Motion, RTX Dynamic Vibrance,
+/// DLSS overrides). The public IDs are the fallback for drivers without them; on x64 the extra
+/// trailing arguments are ignored by the older functions.
+pub const NVAPI_DRS_GET_SETTING: u32 = 0xEA99_498D;
+pub const NVAPI_DRS_GET_SETTING_PUBLIC: u32 = 0x73BF_8338;
+pub const NVAPI_DRS_SET_SETTING: u32 = 0x8A2C_F5F5;
+pub const NVAPI_DRS_SET_SETTING_PUBLIC: u32 = 0x577D_D202;
 pub const NVAPI_DRS_RESTORE_ALL_DEFAULTS: u32 = 0x5927_B094;
 
 // DRS setting IDs, each confirmed by NvAPI_DRS_GetSettingNameFromId on a live driver.
-/// "Maximum pre-rendered frames" (PRERENDERLIMIT), what Control Panel's Low Latency Mode writes.
+/// "Maximum pre-rendered frames" (PRERENDERLIMIT): 1 for Low Latency On and Ultra.
 pub const DRS_PRERENDER_LIMIT: u32 = 0x007B_A09E;
+/// Control Panel's Low Latency Mode selection (0 off, 1 on, 2 ultra).
+pub const DRS_LOW_LATENCY_CPL_STATE: u32 = 0x0005_F543;
+/// "FRL Low Latency": the Ultra frame-rate limiter, 1 only for Ultra.
+pub const DRS_FRL_LOW_LATENCY: u32 = 0x1083_5000;
+/// "CUDA Sysmem Fallback Policy" (0 driver default, 1 prefer sysmem fallback, 2 prefer none)
+pub const DRS_CUDA_SYSMEM_FALLBACK: u32 = 0x10EC_ECC9;
+/// Smooth Motion enable (driver name "PLACEHOLDER")
+pub const DRS_SMOOTH_MOTION: u32 = 0xB0D3_84C0;
+/// "Enable DeepDVC Feature": RTX Dynamic Vibrance
+pub const DRS_RTX_DYNAMIC_VIBRANCE: u32 = 0x0098_0880;
 /// "Frame Rate Limiter"
 pub const DRS_MAX_FRAME_RATE: u32 = 0x1083_5002;
 /// "Idle Application Max FPS Limit"
@@ -98,11 +114,14 @@ pub type FnDrsGetSetting = unsafe extern "C" fn(
     NvDrsProfileHandle,
     u32,
     *mut NvDrsSetting,
+    *mut u32,
 ) -> NvApiStatus;
 pub type FnDrsSetSetting = unsafe extern "C" fn(
     NvDrsSessionHandle,
     NvDrsProfileHandle,
     *mut NvDrsSetting,
+    u32,
+    u32,
 ) -> NvApiStatus;
 pub type FnDrsRestoreAllDefaults = unsafe extern "C" fn(NvDrsSessionHandle) -> NvApiStatus;
 

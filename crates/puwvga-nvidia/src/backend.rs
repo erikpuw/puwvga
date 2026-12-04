@@ -111,9 +111,11 @@ impl NvidiaBackend {
         let fn_drs_base_profile: Option<FnDrsGetBaseProfile> =
             unsafe { query_fn(qi, NVAPI_DRS_GET_BASE_PROFILE) };
         let fn_drs_get_setting: Option<FnDrsGetSetting> =
-            unsafe { query_fn(qi, NVAPI_DRS_GET_SETTING) };
+            unsafe { query_fn(qi, NVAPI_DRS_GET_SETTING) }
+                .or_else(|| unsafe { query_fn(qi, NVAPI_DRS_GET_SETTING_PUBLIC) });
         let fn_drs_set_setting: Option<FnDrsSetSetting> =
-            unsafe { query_fn(qi, NVAPI_DRS_SET_SETTING) };
+            unsafe { query_fn(qi, NVAPI_DRS_SET_SETTING) }
+                .or_else(|| unsafe { query_fn(qi, NVAPI_DRS_SET_SETTING_PUBLIC) });
         let fn_drs_restore_all: Option<FnDrsRestoreAllDefaults> =
             unsafe { query_fn(qi, NVAPI_DRS_RESTORE_ALL_DEFAULTS) };
 
@@ -216,7 +218,7 @@ impl NvidiaBackend {
             if unsafe { base_prof(session, &mut profile) } == NVAPI_OK && !profile.is_null() {
                 let read = |id: u32| {
                     let mut setting = Box::new(NvDrsSetting::new_dword(id, 0));
-                    (unsafe { get_fn(session, profile, id, setting.as_mut()) } == NVAPI_OK)
+                    (unsafe { get_fn(session, profile, id, setting.as_mut(), &mut 0) } == NVAPI_OK)
                         .then(|| setting.current_dword())
                 };
                 let keys: Vec<String> = cache.keys().cloned().collect();
@@ -263,7 +265,7 @@ impl NvidiaBackend {
         let mut setting = Box::new(NvDrsSetting::new_dword(drs_id, 0));
         let value = (unsafe { load(session) } == NVAPI_OK
             && unsafe { base_prof(session, &mut profile) } == NVAPI_OK
-            && unsafe { get_fn(session, profile, drs_id, setting.as_mut()) } == NVAPI_OK)
+            && unsafe { get_fn(session, profile, drs_id, setting.as_mut(), &mut 0) } == NVAPI_OK)
             .then(|| setting.current_dword());
         unsafe {
             let _ = destroy(session);
@@ -309,7 +311,7 @@ impl NvidiaBackend {
                 });
             }
             let mut setting = Box::new(NvDrsSetting::new_dword(drs_id, dword_val));
-            let st_set = unsafe { set_fn(session, profile, setting.as_mut()) };
+            let st_set = unsafe { set_fn(session, profile, setting.as_mut(), 0, 0) };
             if st_set == NVAPI_INVALID_USER_PRIVILEGE {
                 return Err(BackendError::AccessDenied(format!(
                     "NVIDIA DRS setting 0x{drs_id:08X}"
@@ -565,6 +567,11 @@ impl GpuBackend for NvidiaBackend {
                 if setting_id == "nv.dlss_fg" {
                     Self::write_drs_dword(&rt, DRS_DLSSG_MODE, 2)?; // NGX_DLSSG_MODE_ON
                 }
+                if setting_id == "nv.low_latency" {
+                    // Control Panel writes all three keys for Off (0,0,0), On (1,1,0), Ultra (2,1,1).
+                    Self::write_drs_dword(&rt, DRS_PRERENDER_LIMIT, u32::from(raw != 0))?;
+                    Self::write_drs_dword(&rt, DRS_FRL_LOW_LATENCY, u32::from(raw == 2))?;
+                }
                 Self::write_drs_dword(&rt, drs_id, raw)?;
             }
         }
@@ -628,8 +635,7 @@ fn bool_inverted(setting_id: &str) -> bool {
 /// reports for each setting.
 fn encode_drs_dword(setting_id: &str, ui_id: u32) -> u32 {
     match (setting_id, ui_id) {
-        // Older presets stored 2 = "Ultra"; the driver has no separate Ultra key anymore.
-        ("nv.low_latency", v) => u32::from(v != 0),
+        ("nv.low_latency", v) => v.min(2),
         ("nv.dlss_preset", 1) => 0x00FF_FFFF, // Latest
         ("nv.dlss_sr", 1) => 4,               // DLAA
         ("nv.dlss_sr", 2) => 2,               // Quality
@@ -657,7 +663,7 @@ fn encode_drs_dword(setting_id: &str, ui_id: u32) -> u32 {
 
 fn decode_drs_dword(setting_id: &str, raw: u32) -> u32 {
     match (setting_id, raw) {
-        ("nv.low_latency", v) => u32::from(v != 0),
+        ("nv.low_latency", v) => v.min(2),
         ("nv.dlss_preset", 0x00FF_FFFF) => 1,
         ("nv.dlss_sr", 4) => 1,
         ("nv.dlss_sr", 2) => 2,
@@ -689,11 +695,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn low_latency_maps_to_prerender_limit() {
+    fn low_latency_maps_to_cpl_state() {
+        assert_eq!(drs_id_for_setting("nv.low_latency"), Some(DRS_LOW_LATENCY_CPL_STATE));
         assert_eq!(encode_drs_dword("nv.low_latency", 0), 0);
         assert_eq!(encode_drs_dword("nv.low_latency", 1), 1);
-        assert_eq!(encode_drs_dword("nv.low_latency", 2), 1); // legacy "Ultra" preset
-        assert_eq!(decode_drs_dword("nv.low_latency", 3), 1);
+        assert_eq!(encode_drs_dword("nv.low_latency", 2), 2);
+        assert_eq!(decode_drs_dword("nv.low_latency", 2), 2);
     }
 
     #[test]
