@@ -103,9 +103,9 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
             IconKind::List,
             "Display Mode (MUX / Optimus)",
             if is_vi {
-                "Chuyển giữa Auto, Optimus và NVIDIA GPU trực tiếp qua driver, không cần NVIDIA App."
+                "Chọn GPU xuất hình cho màn laptop ngay trong app. Không cần NVIDIA App hay NVIDIA Control Panel."
             } else {
-                "Switch between Auto, Optimus and NVIDIA GPU straight through the driver, no NVIDIA App needed."
+                "Pick which GPU drives the laptop panel right here. No NVIDIA App or NVIDIA Control Panel needed."
             },
             None,
             |ui| {
