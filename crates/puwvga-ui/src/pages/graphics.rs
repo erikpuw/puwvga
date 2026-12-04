@@ -238,6 +238,7 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
             updates_vid.push((item.id.clone(), new_val));
         }
     }
+    let changed_video = !updates_vid.is_empty();
     for (id, val) in updates_vid {
         state.saved_video.insert(id.clone(), val.clone());
         any_saved = true;
@@ -252,6 +253,10 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
                 },
             );
         }
+    }
+    // Turning a video feature on fills its levels with driver defaults, so show what the driver holds.
+    if changed_video {
+        state.reload_active_graphics_settings();
     }
     if any_saved {
         state.auto_save_preset();
