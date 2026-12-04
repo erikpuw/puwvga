@@ -151,7 +151,8 @@ pub fn segmented_control<T: Copy + PartialEq>(
                             );
                         })
                         .response
-                        .interact(Sense::click());
+                        .interact(Sense::click())
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
                     if resp.clicked() && !active {
                         *current = val;
                         changed = true;

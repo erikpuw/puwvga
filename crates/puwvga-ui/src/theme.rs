@@ -161,5 +161,7 @@ pub fn apply_fluent_visuals(ctx: &egui::Context, p: Palette) {
     visuals.widgets.active.corner_radius = CornerRadius::same(6);
 
     style.visuals = visuals;
+    // Labels are display text, not documents: no I-beam, no drag-selecting inside clickable cards.
+    style.interaction.selectable_labels = false;
     ctx.set_style(style);
 }

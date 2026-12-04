@@ -282,6 +282,7 @@ fn nav_button(
 ) {
     let desired = Vec2::new(216.0, 36.0);
     let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     if resp.clicked() {
         on_click();
     }

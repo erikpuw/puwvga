@@ -95,7 +95,8 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
                     });
                 })
                 .response
-                .interact(egui::Sense::click());
+                .interact(egui::Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
             if resp.clicked() {
                 state.selected_display_idx = idx;
             }
