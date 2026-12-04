@@ -457,21 +457,32 @@ impl AppState {
             return;
         };
         if let Some(backend) = self.backends.get(&gpu.vendor) {
-            if let Ok(mut s3d) = backend.list_3d_settings(&gpu.id, &self.gfx_scope) {
-                for item in &mut s3d {
-                    if let Some(saved_val) = self.saved_3d.get(&item.id) {
-                        item.value = saved_val.clone();
-                    }
-                }
+            // The driver is the source of truth: values changed in the vendor's own app show up.
+            if let Ok(s3d) = backend.list_3d_settings(&gpu.id, &self.gfx_scope) {
                 self.settings_3d = s3d;
             }
-            if let Ok(mut svid) = backend.list_video_settings(&gpu.id) {
-                for item in &mut svid {
-                    if let Some(saved_val) = self.saved_video.get(&item.id) {
-                        item.value = saved_val.clone();
-                    }
-                }
+            if let Ok(svid) = backend.list_video_settings(&gpu.id) {
                 self.settings_video = svid;
+            }
+        }
+    }
+
+    /// Writes the preset's 3D and video values to the active GPU, for the settings it lists.
+    fn push_saved_graphics_settings(&mut self) {
+        let Some(gpu) = self.active_gpu().cloned() else {
+            return;
+        };
+        let Some(backend) = self.backends.get(&gpu.vendor).cloned() else {
+            return;
+        };
+        for (id, val) in &self.saved_3d {
+            if self.settings_3d.iter().any(|d| &d.id == id && d.supported) {
+                let _ = backend.apply_3d_setting(&gpu.id, &self.gfx_scope, id, val);
+            }
+        }
+        for (id, val) in &self.saved_video {
+            if self.settings_video.iter().any(|d| &d.id == id && d.supported) {
+                let _ = backend.apply_video_setting(&gpu.id, id, val);
             }
         }
     }
@@ -643,6 +654,7 @@ impl AppState {
                     }
                     self.color_by_display.insert(disp_id, color);
                 }
+                self.push_saved_graphics_settings();
                 self.reload_active_graphics_settings();
                 self.set_toast(match self.language {
                     Language::Vi => "Đã áp dụng Preset từ file JSON",

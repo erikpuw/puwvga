@@ -2,7 +2,8 @@ use crate::adl_abi::*;
 use libloading::Library;
 use puwvga_core::{
     BackendError, ColorSettings, DisplayModeSettings, DisplayOutputInfo, GpuAdapterInfo, GpuBackend, GpuCapabilities,
-    GpuId, GpuRole, ScalingMode, SettingControl, SettingDescriptor, SettingOption, SettingScope,
+    GpuId, GpuRole, ScalingMode, SettingControl, SettingDescriptor, SettingLockReason, SettingOption,
+    SettingScope,
     SettingValue, SpanningConfig, SpanningLayout, Vendor,
 };
 use std::collections::BTreeMap;
@@ -36,7 +37,6 @@ impl Drop for AmdRuntime {
 
 pub struct AmdBackend {
     runtime: Mutex<AmdRuntime>,
-    settings_cache: Mutex<BTreeMap<String, SettingValue>>,
     color_cache: Mutex<BTreeMap<String, ColorSettings>>,
     spanning_cache: Mutex<SpanningConfig>,
 }
@@ -95,7 +95,6 @@ impl AmdBackend {
                 fn_color_get,
                 fn_color_set,
             }),
-            settings_cache: Mutex::new(default_amd_values()),
             color_cache: Mutex::new(BTreeMap::new()),
             spanning_cache: Mutex::new(SpanningConfig {
                 enabled: false,
@@ -343,8 +342,7 @@ impl GpuBackend for AmdBackend {
         _adapter: &GpuId,
         _scope: &SettingScope,
     ) -> Result<Vec<SettingDescriptor>, BackendError> {
-        let cache = self.settings_cache.lock().unwrap();
-        Ok(build_amd_3d_descriptors(&cache))
+        Ok(locked(build_amd_3d_descriptors(&default_amd_values())))
     }
 
     fn apply_3d_setting(
@@ -352,13 +350,9 @@ impl GpuBackend for AmdBackend {
         _adapter: &GpuId,
         _scope: &SettingScope,
         setting_id: &str,
-        value: &SettingValue,
+        _value: &SettingValue,
     ) -> Result<(), BackendError> {
-        self.settings_cache
-            .lock()
-            .unwrap()
-            .insert(setting_id.to_string(), value.clone());
-        Ok(())
+        Err(BackendError::Unsupported(setting_id.into()))
     }
 
     fn restore_3d_defaults(
@@ -366,27 +360,36 @@ impl GpuBackend for AmdBackend {
         _adapter: &GpuId,
         _scope: &SettingScope,
     ) -> Result<(), BackendError> {
-        *self.settings_cache.lock().unwrap() = default_amd_values();
         Ok(())
     }
 
     fn list_video_settings(&self, _adapter: &GpuId) -> Result<Vec<SettingDescriptor>, BackendError> {
-        let cache = self.settings_cache.lock().unwrap();
-        Ok(build_amd_video_descriptors(&cache))
+        Ok(locked(build_amd_video_descriptors(&default_amd_values())))
     }
 
     fn apply_video_setting(
         &self,
         _adapter: &GpuId,
         setting_id: &str,
-        value: &SettingValue,
+        _value: &SettingValue,
     ) -> Result<(), BackendError> {
-        self.settings_cache
-            .lock()
-            .unwrap()
-            .insert(setting_id.to_string(), value.clone());
-        Ok(())
+        Err(BackendError::Unsupported(setting_id.into()))
     }
+}
+
+/// AMD 3D and video settings are not wired to ADLX yet and have never run on AMD hardware,
+/// so they are shown read-only instead of pretending to apply.
+fn locked(list: Vec<SettingDescriptor>) -> Vec<SettingDescriptor> {
+    list.into_iter()
+        .map(|d| SettingDescriptor {
+            supported: false,
+            lock_reason: Some(SettingLockReason {
+                vi: "Chưa kiểm chứng trên máy AMD thật".into(),
+                en: "Not yet verified on real AMD hardware".into(),
+            }),
+            ..d
+        })
+        .collect()
 }
 
 fn opt(id: u32, label: &str) -> SettingOption {

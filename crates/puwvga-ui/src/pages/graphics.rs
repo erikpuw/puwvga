@@ -192,6 +192,7 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
     }
 
     let mut any_saved = false;
+    let changed_3d = !updates_3d.is_empty();
     for (id, val) in updates_3d {
         state.saved_3d.insert(id.clone(), val.clone());
         any_saved = true;
@@ -208,7 +209,18 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
         }
     }
 
-    // Video section
+    // One choice can move linked settings (AF clamps LOD bias), so show what the driver holds now.
+    if changed_3d {
+        state.reload_active_graphics_settings();
+    }
+
+    // Video section, only when the GPU has driver-backed video controls
+    if state.settings_video.is_empty() {
+        if any_saved {
+            state.auto_save_preset();
+        }
+        return;
+    }
     let video_section = state
         .settings_video
         .first()

@@ -48,6 +48,8 @@ impl eframe::App for PuwvgaApp {
         let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
         if focused && !self.focused {
             self.state.refresh_if_topology_changed();
+            // Settings changed in the vendor's own app while puwvga was in the background.
+            self.state.reload_active_graphics_settings();
         }
         self.focused = focused;
         if let Some(at) = self.state.mux_refresh_at {

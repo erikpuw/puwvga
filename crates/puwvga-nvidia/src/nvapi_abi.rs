@@ -51,6 +51,20 @@ pub const DRS_CUDA_SYSMEM_FALLBACK: u32 = 0x10EC_ECC9;
 pub const DRS_SMOOTH_MOTION: u32 = 0xB0D3_84C0;
 /// "Enable DeepDVC Feature": RTX Dynamic Vibrance
 pub const DRS_RTX_DYNAMIC_VIBRANCE: u32 = 0x0098_0880;
+/// "Vertical Sync Tear Control" (0x96861077 standard, 0x99941284 adaptive)
+pub const DRS_VSYNC_TEAR_CONTROL: u32 = 0x005A_375C;
+/// "Shader Cache - Enabled" (0 off, 1 on)
+pub const DRS_SHADER_CACHE_ENABLE: u32 = 0x0019_8FFF;
+/// "OpenGL GDI compatibility" (0 prefer performance, 1 prefer compatible, 2 auto)
+pub const DRS_OPENGL_GDI_COMPAT: u32 = 0x2072_C5A3;
+/// "Vulkan/OpenGL present method" (0 native, 1 layered on DXGI, 2 auto)
+pub const DRS_VK_PRESENT_METHOD: u32 = 0x20D6_90F8;
+/// "Enable sample interleaving (MFAA)"
+pub const DRS_MFAA: u32 = 0x0098_C1AC;
+/// "Antialiasing - Transparency Multisampling" (4 = on)
+pub const DRS_TRANSPARENCY_MSAA: u32 = 0x10FC_2D9C;
+/// "Antialiasing - Transparency Supersampling" (0x14 / 0x24 / 0x34 = 2x / 4x / 8x)
+pub const DRS_TRANSPARENCY_SSAA: u32 = 0x10D4_8A85;
 /// "Frame Rate Limiter"
 pub const DRS_MAX_FRAME_RATE: u32 = 0x1083_5002;
 /// "Idle Application Max FPS Limit"
@@ -75,7 +89,7 @@ pub const DRS_TEX_ANISO_OPT: u32 = 0x00E7_3211;
 pub const DRS_TEX_TRILINEAR_OPT: u32 = 0x002E_CAF2;
 /// "Threaded optimization" (0 = auto, 1 = on, 2 = off)
 pub const DRS_THREADED_OPT: u32 = 0x20C1_221E;
-/// "Shader disk cache maximum size" in MB (0 = disabled, 0xFFFFFFFF = unlimited)
+/// "Shader disk cache maximum size" in MB (0xFFFFFFFF = unlimited)
 pub const DRS_SHADER_CACHE_SIZE: u32 = 0x00AC_8497;
 /// "Enable G-SYNC globally" (VRR_MODE_ID: 0 = off, 1 = full screen only, 2 = full screen + windowed)
 pub const DRS_VRR_MODE: u32 = 0x1194_F158;
@@ -87,6 +101,20 @@ pub const DRS_DLSS_SR_OVERRIDE: u32 = 0x10E4_1E01;
 pub const DRS_DLSS_SR_MODE: u32 = 0x10AF_B768;
 /// "Enable DLSS-FG override"
 pub const DRS_DLSS_FG_OVERRIDE: u32 = 0x10E4_1E03;
+/// "Override scaling ratio for DLSS-SR" (percent, 0 = off)
+pub const DRS_DLSS_SR_RATIO: u32 = 0x10E4_1DF5;
+/// "Enable DLSS-RR override"
+pub const DRS_DLSS_RR_OVERRIDE: u32 = 0x10E4_1E02;
+/// "Override DLSS-RR preset"
+pub const DRS_DLSS_RR_PRESET: u32 = 0x10E4_1DF7;
+/// "Override DLSS-RR performance mode"
+pub const DRS_DLSS_RR_MODE: u32 = 0x10BD_9423;
+/// "Override scaling ratio for DLSS-RR"
+pub const DRS_DLSS_RR_RATIO: u32 = 0x10C7_D4A2;
+/// "Override DLSS-FG preset" (0x00FFFFFE = recommended)
+pub const DRS_DLSS_FG_PRESET: u32 = 0x10E4_1DF1;
+/// "Enable Streamline override"
+pub const DRS_STREAMLINE_OVERRIDE: u32 = 0x10E4_1E06;
 /// "Override DLSSG mode" (2 = on)
 pub const DRS_DLSSG_MODE: u32 = 0x1030_8298;
 /// "Override DLSSG multi-frame count": generated frames per rendered frame (1 = 2x ... 3 = 4x)

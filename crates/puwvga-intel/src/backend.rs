@@ -1,9 +1,10 @@
+use crate::features::{self, IgclFeatureFns};
 use crate::igcl_abi::*;
 use libloading::Library;
 use puwvga_core::{
     BackendError, ColorSettings, DisplayModeSettings, DisplayOutputInfo, GpuAdapterInfo, GpuBackend, GpuCapabilities,
-    GpuId, GpuRole, ScalingMode, SettingControl, SettingDescriptor, SettingOption, SettingScope,
-    SettingValue, SpanningConfig, SpanningLayout, Vendor,
+    GpuId, GpuRole, ScalingMode, SettingDescriptor, SettingScope, SettingValue, SpanningConfig,
+    SpanningLayout, Vendor,
 };
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -25,6 +26,7 @@ struct IntelRuntime {
     fn_sharpness_caps: Option<FnCtlSharpnessCaps>,
     fn_sharpness_get: Option<FnCtlSharpnessSettings>,
     fn_sharpness_set: Option<FnCtlSharpnessSettings>,
+    features: Option<IgclFeatureFns>,
     device_handles: Vec<CtlDeviceAdapterHandle>,
 }
 
@@ -45,7 +47,6 @@ impl Drop for IntelRuntime {
 
 pub struct IntelBackend {
     runtime: Mutex<IntelRuntime>,
-    settings_cache: Mutex<BTreeMap<String, SettingValue>>,
     color_cache: Mutex<BTreeMap<String, ColorSettings>>,
     spanning_cache: Mutex<SpanningConfig>,
 }
@@ -137,6 +138,17 @@ impl IntelBackend {
             )
         };
 
+        let features = unsafe {
+            (|| {
+                Some(IgclFeatureFns {
+                    caps_3d: *lib.get(b"ctlGetSupported3DCapabilities\0").ok()?,
+                    getset_3d: *lib.get(b"ctlGetSet3DFeature\0").ok()?,
+                    caps_video: *lib.get(b"ctlGetSupportedVideoProcessingCapabilities\0").ok()?,
+                    getset_video: *lib.get(b"ctlGetSetVideoProcessingFeature\0").ok()?,
+                })
+            })()
+        };
+
         let mut init_args = CtlInitArgs::default();
         let mut api_handle: CtlApiHandle = std::ptr::null_mut();
         let status = unsafe { fn_init(&mut init_args, &mut api_handle) };
@@ -173,9 +185,9 @@ impl IntelBackend {
                 fn_sharpness_caps,
                 fn_sharpness_get,
                 fn_sharpness_set,
+                features,
                 device_handles: handles,
             }),
-            settings_cache: Mutex::new(default_intel_values()),
             color_cache: Mutex::new(BTreeMap::new()),
             spanning_cache: Mutex::new(SpanningConfig {
                 enabled: false,
@@ -504,308 +516,70 @@ impl GpuBackend for IntelBackend {
 
     fn list_3d_settings(
         &self,
-        _adapter: &GpuId,
+        adapter: &GpuId,
         _scope: &SettingScope,
     ) -> Result<Vec<SettingDescriptor>, BackendError> {
-        let cache = self.settings_cache.lock().unwrap();
-        Ok(build_intel_3d_descriptors(&cache))
+        let rt = self.runtime.lock().unwrap();
+        Ok(feature_target(&rt, adapter)
+            .map(|(fns, dev)| features::list(fns, dev, false))
+            .unwrap_or_default())
     }
 
     fn apply_3d_setting(
         &self,
-        _adapter: &GpuId,
+        adapter: &GpuId,
         _scope: &SettingScope,
         setting_id: &str,
         value: &SettingValue,
     ) -> Result<(), BackendError> {
-        self.settings_cache
-            .lock()
-            .unwrap()
-            .insert(setting_id.to_string(), value.clone());
-        Ok(())
+        let rt = self.runtime.lock().unwrap();
+        let (fns, dev) = feature_target(&rt, adapter)?;
+        features::apply(fns, dev, setting_id, value)
     }
 
     fn restore_3d_defaults(
         &self,
-        _adapter: &GpuId,
+        adapter: &GpuId,
         _scope: &SettingScope,
     ) -> Result<(), BackendError> {
-        *self.settings_cache.lock().unwrap() = default_intel_values();
-        Ok(())
+        let rt = self.runtime.lock().unwrap();
+        let (fns, dev) = feature_target(&rt, adapter)?;
+        features::restore_3d_defaults(fns, dev)
     }
 
-    fn list_video_settings(&self, _adapter: &GpuId) -> Result<Vec<SettingDescriptor>, BackendError> {
-        let cache = self.settings_cache.lock().unwrap();
-        Ok(build_intel_video_descriptors(&cache))
+    fn list_video_settings(&self, adapter: &GpuId) -> Result<Vec<SettingDescriptor>, BackendError> {
+        let rt = self.runtime.lock().unwrap();
+        Ok(feature_target(&rt, adapter)
+            .map(|(fns, dev)| features::list(fns, dev, true))
+            .unwrap_or_default())
     }
 
     fn apply_video_setting(
         &self,
-        _adapter: &GpuId,
+        adapter: &GpuId,
         setting_id: &str,
         value: &SettingValue,
     ) -> Result<(), BackendError> {
-        self.settings_cache
-            .lock()
-            .unwrap()
-            .insert(setting_id.to_string(), value.clone());
-        Ok(())
+        let rt = self.runtime.lock().unwrap();
+        let (fns, dev) = feature_target(&rt, adapter)?;
+        features::apply(fns, dev, setting_id, value)
     }
 }
 
-fn opt(id: u32, label: &str) -> SettingOption {
-    SettingOption {
-        id,
-        label_vi: label.into(),
-        label_en: label.into(),
+/// IGCL feature entry points and the device handle behind a `GpuId` of the form `intel:<index>`.
+fn feature_target<'a>(
+    rt: &'a IntelRuntime,
+    adapter: &GpuId,
+) -> Result<(&'a IgclFeatureFns, CtlDeviceAdapterHandle), BackendError> {
+    let dev = adapter
+        .0
+        .strip_prefix("intel:")
+        .and_then(|i| i.parse::<usize>().ok())
+        .and_then(|i| rt.device_handles.get(i).copied());
+    match (&rt.features, dev) {
+        (Some(fns), Some(dev)) => Ok((fns, dev)),
+        _ => Err(BackendError::Unsupported("Intel IGCL 3D/video features".into())),
     }
-}
-
-fn default_intel_values() -> BTreeMap<String, SettingValue> {
-    BTreeMap::from([
-        ("intel.flip_mode".into(), SettingValue::EnumId(0)),
-        ("intel.low_latency".into(), SettingValue::EnumId(1)),
-        ("intel.frame_limit".into(), SettingValue::EnumId(0)),
-        ("intel.af".into(), SettingValue::EnumId(0)),
-        ("intel.cmaa".into(), SettingValue::EnumId(0)),
-        ("intel.tessellation".into(), SettingValue::EnumId(1)),
-        ("intel.sharpness".into(), SettingValue::Float(20.0)),
-        ("intel.endurance".into(), SettingValue::EnumId(1)),
-        ("intel.video_vsr".into(), SettingValue::Bool(true)),
-        ("intel.video_film".into(), SettingValue::Bool(true)),
-        ("intel.video_denoise".into(), SettingValue::Float(30.0)),
-        ("intel.video_sharpen".into(), SettingValue::Float(25.0)),
-    ])
-}
-
-fn build_intel_3d_descriptors(cache: &BTreeMap<String, SettingValue>) -> Vec<SettingDescriptor> {
-    let get = |id: &str, def: SettingValue| cache.get(id).cloned().unwrap_or(def);
-    let sec = "Intel 3D Features (IGCL · ctlGetSet3DFeature)";
-    vec![
-        SettingDescriptor {
-            id: "intel.flip_mode".into(),
-            section: sec.into(),
-            is_legacy: false,
-            label_vi: "Flip Mode / VSync".into(),
-            label_en: "Flip Mode / VSync".into(),
-            desc_vi: "Điều khiển lật khung hình & chống xé hình của Intel IGCL".into(),
-            desc_en: "Intel swapchain flip and vertical sync mode".into(),
-            control: SettingControl::Enum(vec![
-                opt(0, "Application Default"),
-                opt(1, "Always Off"),
-                opt(2, "Always On"),
-                opt(3, "Speed Sync"),
-                opt(4, "Smooth Sync"),
-            ]),
-            value: get("intel.flip_mode", SettingValue::EnumId(0)),
-            default_value: SettingValue::EnumId(0),
-            supported: true,
-            lock_reason: None,
-        },
-        SettingDescriptor {
-            id: "intel.low_latency".into(),
-            section: sec.into(),
-            is_legacy: false,
-            label_vi: "Low Latency Mode".into(),
-            label_en: "Low Latency Mode".into(),
-            desc_vi: "Giảm độ trễ hàng đợi dựng hình trên Intel iGPU/Arc".into(),
-            desc_en: "Reduce render queue latency on Intel graphics".into(),
-            control: SettingControl::Enum(vec![
-                opt(0, "Off"),
-                opt(1, "On"),
-                opt(2, "On + Boost"),
-            ]),
-            value: get("intel.low_latency", SettingValue::EnumId(1)),
-            default_value: SettingValue::EnumId(1),
-            supported: true,
-            lock_reason: None,
-        },
-        SettingDescriptor {
-            id: "intel.frame_limit".into(),
-            section: sec.into(),
-            is_legacy: false,
-            label_vi: "Frame Limit".into(),
-            label_en: "Frame Limit".into(),
-            desc_vi: "Giới hạn tốc độ khung hình mục tiêu của IGCL".into(),
-            desc_en: "Target maximum framerate via IGCL".into(),
-            control: SettingControl::Enum(vec![
-                opt(0, "Off"),
-                opt(60, "60 FPS"),
-                opt(120, "120 FPS"),
-                opt(144, "144 FPS"),
-                opt(165, "165 FPS"),
-            ]),
-            value: get("intel.frame_limit", SettingValue::EnumId(0)),
-            default_value: SettingValue::EnumId(0),
-            supported: true,
-            lock_reason: None,
-        },
-        SettingDescriptor {
-            id: "intel.af".into(),
-            section: sec.into(),
-            is_legacy: false,
-            label_vi: "Anisotropic Filtering".into(),
-            label_en: "Anisotropic Filtering".into(),
-            desc_vi: "Lọc texture sắc nét ở góc nghiêng".into(),
-            desc_en: "Anisotropic texture sampling level".into(),
-            control: SettingControl::Enum(vec![
-                opt(0, "Application Choice"),
-                opt(1, "Off"),
-                opt(2, "2x"),
-                opt(4, "4x"),
-                opt(8, "8x"),
-                opt(16, "16x"),
-            ]),
-            value: get("intel.af", SettingValue::EnumId(0)),
-            default_value: SettingValue::EnumId(0),
-            supported: true,
-            lock_reason: None,
-        },
-        SettingDescriptor {
-            id: "intel.cmaa".into(),
-            section: sec.into(),
-            is_legacy: false,
-            label_vi: "CMAA".into(),
-            label_en: "CMAA".into(),
-            desc_vi: "Khử răng cưa bảo toàn hình thái (Conservative Morphological AA)".into(),
-            desc_en: "Conservative Morphological Antialiasing".into(),
-            control: SettingControl::Enum(vec![
-                opt(0, "Application"),
-                opt(1, "Override"),
-                opt(2, "Enhance"),
-            ]),
-            value: get("intel.cmaa", SettingValue::EnumId(0)),
-            default_value: SettingValue::EnumId(0),
-            supported: true,
-            lock_reason: None,
-        },
-        SettingDescriptor {
-            id: "intel.tessellation".into(),
-            section: sec.into(),
-            is_legacy: false,
-            label_vi: "Adaptive Tessellation".into(),
-            label_en: "Adaptive Tessellation".into(),
-            desc_vi: "Tối ưu mức chia lưới đa giác thích ứng trên Intel".into(),
-            desc_en: "Adaptive geometry tessellation factor".into(),
-            control: SettingControl::Enum(vec![opt(0, "Off"), opt(1, "Auto"), opt(2, "Custom")]),
-            value: get("intel.tessellation", SettingValue::EnumId(1)),
-            default_value: SettingValue::EnumId(1),
-            supported: true,
-            lock_reason: None,
-        },
-        SettingDescriptor {
-            id: "intel.sharpness".into(),
-            section: sec.into(),
-            is_legacy: false,
-            label_vi: "Sharpening Filter".into(),
-            label_en: "Sharpening Filter".into(),
-            desc_vi: "Bộ lọc làm nét khung hình 3D của Intel".into(),
-            desc_en: "Intel 3D post-process sharpening".into(),
-            control: SettingControl::Slider {
-                min: 0.0,
-                max: 100.0,
-                step: 1.0,
-                unit: "%".into(),
-            },
-            value: get("intel.sharpness", SettingValue::Float(20.0)),
-            default_value: SettingValue::Float(20.0),
-            supported: true,
-            lock_reason: None,
-        },
-        SettingDescriptor {
-            id: "intel.endurance".into(),
-            section: sec.into(),
-            is_legacy: false,
-            label_vi: "Endurance Gaming".into(),
-            label_en: "Endurance Gaming".into(),
-            desc_vi: "Tự cân bằng FPS và điện năng để kéo dài pin laptop".into(),
-            desc_en: "Intel battery-saving frame pacing mode".into(),
-            control: SettingControl::Enum(vec![
-                opt(0, "Off"),
-                opt(1, "Auto"),
-                opt(2, "Better Performance"),
-                opt(3, "Balanced"),
-                opt(4, "Maximum Battery"),
-            ]),
-            value: get("intel.endurance", SettingValue::EnumId(1)),
-            default_value: SettingValue::EnumId(1),
-            supported: true,
-            lock_reason: None,
-        },
-    ]
-}
-
-fn build_intel_video_descriptors(cache: &BTreeMap<String, SettingValue>) -> Vec<SettingDescriptor> {
-    let get = |id: &str, def: SettingValue| cache.get(id).cloned().unwrap_or(def);
-    let sec = "Intel Video Processing (IGCL · ctlGetSetVideoProcessingFeature)";
-    vec![
-        SettingDescriptor {
-            id: "intel.video_vsr".into(),
-            section: sec.into(),
-            is_legacy: false,
-            label_vi: "Intel Video Super Resolution".into(),
-            label_en: "Intel Video Super Resolution".into(),
-            desc_vi: "Tăng độ phân giải và độ nét video qua Media Engine".into(),
-            desc_en: "Hardware video upscaling via Intel Media Engine".into(),
-            control: SettingControl::Toggle,
-            value: get("intel.video_vsr", SettingValue::Bool(true)),
-            default_value: SettingValue::Bool(true),
-            supported: true,
-            lock_reason: None,
-        },
-        SettingDescriptor {
-            id: "intel.video_film".into(),
-            section: sec.into(),
-            is_legacy: false,
-            label_vi: "Film Mode Detection".into(),
-            label_en: "Film Mode Detection".into(),
-            desc_vi: "Phát hiện nguồn phim 24fps / khử răng cưa telecine".into(),
-            desc_en: "Detect film cadence for smoother video playback".into(),
-            control: SettingControl::Toggle,
-            value: get("intel.video_film", SettingValue::Bool(true)),
-            default_value: SettingValue::Bool(true),
-            supported: true,
-            lock_reason: None,
-        },
-        SettingDescriptor {
-            id: "intel.video_denoise".into(),
-            section: sec.into(),
-            is_legacy: false,
-            label_vi: "Video Denoise".into(),
-            label_en: "Video Denoise".into(),
-            desc_vi: "Khử nhiễu hạt trên video phát bằng phần cứng".into(),
-            desc_en: "Hardware temporal/spatial video noise reduction".into(),
-            control: SettingControl::Slider {
-                min: 0.0,
-                max: 100.0,
-                step: 1.0,
-                unit: "%".into(),
-            },
-            value: get("intel.video_denoise", SettingValue::Float(30.0)),
-            default_value: SettingValue::Float(30.0),
-            supported: true,
-            lock_reason: None,
-        },
-        SettingDescriptor {
-            id: "intel.video_sharpen".into(),
-            section: sec.into(),
-            is_legacy: false,
-            label_vi: "Adaptive Video Sharpening".into(),
-            label_en: "Adaptive Video Sharpening".into(),
-            desc_vi: "Làm nét chi tiết video theo vùng ảnh".into(),
-            desc_en: "Content-adaptive video sharpening".into(),
-            control: SettingControl::Slider {
-                min: 0.0,
-                max: 100.0,
-                step: 1.0,
-                unit: "%".into(),
-            },
-            value: get("intel.video_sharpen", SettingValue::Float(25.0)),
-            default_value: SettingValue::Float(25.0),
-            supported: true,
-            lock_reason: None,
-        },
-    ]
 }
 
 fn igcl_scaling(mode: ScalingMode) -> Option<u32> {
@@ -847,9 +621,9 @@ mod tests {
                 let list_3d = backend
                     .list_3d_settings(&adapters[0].id, &SettingScope::Global)
                     .unwrap();
-                assert_eq!(list_3d.len(), 8);
+                assert!(list_3d.iter().all(|d| d.supported));
                 let list_video = backend.list_video_settings(&adapters[0].id).unwrap();
-                assert_eq!(list_video.len(), 4);
+                assert!(list_video.iter().all(|d| d.supported));
             }
             Err(BackendError::DllNotFound(_)) => {}
             Err(e) => panic!("Unexpected Intel IGCL error: {e}"),

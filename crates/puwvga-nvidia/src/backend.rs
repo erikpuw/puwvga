@@ -1,7 +1,4 @@
-use crate::drs::{
-    build_nvidia_3d_descriptors, build_nvidia_video_descriptors, default_nvidia_values,
-    drs_gate_for_setting, drs_id_for_setting,
-};
+use crate::drs::{build_nvidia_3d_descriptors, default_nvidia_values, drs_read, drs_writes};
 use crate::nvapi_abi::*;
 use libloading::Library;
 use puwvga_core::{
@@ -50,7 +47,6 @@ pub struct NvidiaBackend {
     runtime: Mutex<NvRuntime>,
     gpu_name: String,
     is_laptop: bool,
-    hdr_active: Mutex<bool>,
     settings_cache: Mutex<BTreeMap<String, SettingValue>>,
     color_cache: Mutex<BTreeMap<String, ColorSettings>>,
     spanning_cache: Mutex<SpanningConfig>,
@@ -165,7 +161,6 @@ impl NvidiaBackend {
             runtime: Mutex::new(rt),
             gpu_name,
             is_laptop,
-            hdr_active: Mutex::new(false),
             settings_cache: Mutex::new(cache),
             color_cache: Mutex::new(BTreeMap::new()),
             spanning_cache: Mutex::new(SpanningConfig {
@@ -175,10 +170,6 @@ impl NvidiaBackend {
                 bezel: Default::default(),
             }),
         })
-    }
-
-    pub fn set_hdr_active(&self, active: bool) {
-        *self.hdr_active.lock().unwrap() = active;
     }
 
     /// Resolves the NVAPI handle for one GDI output (`\\.\DISPLAYn`); `None` when the output
@@ -191,13 +182,8 @@ impl NvidiaBackend {
             .then_some(h_disp)
     }
 
-    fn cache_setting(&self, setting_id: &str, value: &SettingValue) {
-        self.settings_cache
-            .lock()
-            .unwrap()
-            .insert(setting_id.to_string(), value.clone());
-    }
-
+    /// Refreshes every cached setting from the Global (base) profile, so changes made in
+    /// NVIDIA App or Control Panel show up.
     fn sync_cache_from_drs(rt: &NvRuntime, cache: &mut BTreeMap<String, SettingValue>) {
         let (Some(create), Some(destroy), Some(load), Some(base_prof), Some(get_fn)) = (
             rt.fn_drs_create,
@@ -223,22 +209,8 @@ impl NvidiaBackend {
                 };
                 let keys: Vec<String> = cache.keys().cloned().collect();
                 for key in keys {
-                    let Some(drs_id) = drs_id_for_setting(&key) else {
-                        continue;
-                    };
-                    // A gated setting is "application controlled" until its gate is on.
-                    if drs_gate_for_setting(&key).is_some_and(|g| read(g).unwrap_or(0) == 0) {
-                        cache.insert(key, SettingValue::EnumId(0));
-                        continue;
-                    }
-                    if let Some(raw) = read(drs_id) {
-                        let mapped = match cache.get(&key) {
-                            Some(SettingValue::Bool(_)) => {
-                                SettingValue::Bool((raw != 0) != bool_inverted(&key))
-                            }
-                            _ => SettingValue::EnumId(decode_drs_dword(&key, raw)),
-                        };
-                        cache.insert(key, mapped);
+                    if let Some(value) = drs_read(&key, &read) {
+                        cache.insert(key, value);
                     }
                 }
             }
@@ -273,7 +245,8 @@ impl NvidiaBackend {
         value
     }
 
-    fn write_drs_dword(rt: &NvRuntime, drs_id: u32, dword_val: u32) -> Result<(), BackendError> {
+    /// Writes DWORDs to the Global (base) profile in one session and saves once.
+    fn write_drs_dwords(rt: &NvRuntime, writes: &[(u32, u32)]) -> Result<(), BackendError> {
         let (Some(create), Some(destroy), Some(load), Some(save), Some(base_prof), Some(set_fn)) = (
             rt.fn_drs_create,
             rt.fn_drs_destroy,
@@ -310,18 +283,20 @@ impl NvidiaBackend {
                     message: "NvAPI_DRS_GetBaseProfile failed".into(),
                 });
             }
-            let mut setting = Box::new(NvDrsSetting::new_dword(drs_id, dword_val));
-            let st_set = unsafe { set_fn(session, profile, setting.as_mut(), 0, 0) };
-            if st_set == NVAPI_INVALID_USER_PRIVILEGE {
-                return Err(BackendError::AccessDenied(format!(
-                    "NVIDIA DRS setting 0x{drs_id:08X}"
-                )));
-            }
-            if st_set != NVAPI_OK {
-                return Err(BackendError::DriverError {
-                    code: st_set,
-                    message: format!("NvAPI_DRS_SetSetting(0x{drs_id:08X}) failed"),
-                });
+            for &(drs_id, dword_val) in writes {
+                let mut setting = Box::new(NvDrsSetting::new_dword(drs_id, dword_val));
+                let st_set = unsafe { set_fn(session, profile, setting.as_mut(), 0, 0) };
+                if st_set == NVAPI_INVALID_USER_PRIVILEGE {
+                    return Err(BackendError::AccessDenied(format!(
+                        "NVIDIA DRS setting 0x{drs_id:08X}"
+                    )));
+                }
+                if st_set != NVAPI_OK {
+                    return Err(BackendError::DriverError {
+                        code: st_set,
+                        message: format!("NvAPI_DRS_SetSetting(0x{drs_id:08X}) failed"),
+                    });
+                }
             }
             let st_save = unsafe { save(session) };
             if st_save != NVAPI_OK {
@@ -489,7 +464,7 @@ impl GpuBackend for NvidiaBackend {
         let current = self.get_display(adapter, display)?;
         if settings.vrr_enabled != current.vrr_enabled {
             let rt = self.runtime.lock().unwrap();
-            Self::write_drs_dword(&rt, DRS_VRR_MODE, u32::from(settings.vrr_enabled))?;
+            Self::write_drs_dwords(&rt, &[(DRS_VRR_MODE, u32::from(settings.vrr_enabled))])?;
         }
         Ok(())
     }
@@ -522,14 +497,10 @@ impl GpuBackend for NvidiaBackend {
         _adapter: &GpuId,
         _scope: &SettingScope,
     ) -> Result<Vec<SettingDescriptor>, BackendError> {
-        let cache = self.settings_cache.lock().unwrap();
-        let hdr = *self.hdr_active.lock().unwrap();
-        Ok(build_nvidia_3d_descriptors(
-            &cache,
-            &self.gpu_name,
-            self.is_laptop,
-            hdr,
-        ))
+        let rt = self.runtime.lock().unwrap();
+        let mut cache = self.settings_cache.lock().unwrap();
+        Self::sync_cache_from_drs(&rt, &mut cache);
+        Ok(build_nvidia_3d_descriptors(&cache, &self.gpu_name))
     }
 
     fn apply_3d_setting(
@@ -539,44 +510,13 @@ impl GpuBackend for NvidiaBackend {
         setting_id: &str,
         value: &SettingValue,
     ) -> Result<(), BackendError> {
-        if let Some(drs_id) = drs_id_for_setting(setting_id) {
-            let raw = match value {
-                SettingValue::Bool(b) => u32::from(*b != bool_inverted(setting_id)),
-                SettingValue::EnumId(id) => encode_drs_dword(setting_id, *id),
-                SettingValue::Int(i) => *i as u32,
-                SettingValue::Float(f) => *f as u32,
-            };
-            let ui_on = !matches!(value, SettingValue::EnumId(0));
-            let cached_on = |key: &str| {
-                !matches!(
-                    self.settings_cache.lock().unwrap().get(key),
-                    None | Some(SettingValue::EnumId(0))
-                )
-            };
-            // The SR preset and SR mode share one "Enable DLSS-SR override" gate.
-            let gate = match setting_id {
-                "nv.dlss_sr" => Some((DRS_DLSS_SR_OVERRIDE, ui_on || cached_on("nv.dlss_preset"))),
-                "nv.dlss_preset" => Some((DRS_DLSS_SR_OVERRIDE, ui_on || cached_on("nv.dlss_sr"))),
-                id => drs_gate_for_setting(id).map(|g| (g, ui_on)),
-            };
-            let rt = self.runtime.lock().unwrap();
-            if let Some((gate_id, on)) = gate {
-                Self::write_drs_dword(&rt, gate_id, u32::from(on))?;
-            }
-            if gate.is_none_or(|(_, on)| on) {
-                if setting_id == "nv.dlss_fg" {
-                    Self::write_drs_dword(&rt, DRS_DLSSG_MODE, 2)?; // NGX_DLSSG_MODE_ON
-                }
-                if setting_id == "nv.low_latency" {
-                    // Control Panel writes all three keys for Off (0,0,0), On (1,1,0), Ultra (2,1,1).
-                    Self::write_drs_dword(&rt, DRS_PRERENDER_LIMIT, u32::from(raw != 0))?;
-                    Self::write_drs_dword(&rt, DRS_FRL_LOW_LATENCY, u32::from(raw == 2))?;
-                }
-                Self::write_drs_dword(&rt, drs_id, raw)?;
-            }
-        }
-        self.cache_setting(setting_id, value);
-        Ok(())
+        let writes = drs_writes(setting_id, value, &self.settings_cache.lock().unwrap())
+            .ok_or_else(|| BackendError::Unsupported(setting_id.into()))?;
+        let rt = self.runtime.lock().unwrap();
+        let result = Self::write_drs_dwords(&rt, &writes);
+        // Linked keys (e.g. AF clamping LOD bias) change other settings too.
+        Self::sync_cache_from_drs(&rt, &mut self.settings_cache.lock().unwrap());
+        result
     }
 
     fn restore_3d_defaults(
@@ -602,125 +542,31 @@ impl GpuBackend for NvidiaBackend {
                 }
             }
         }
-        *self.settings_cache.lock().unwrap() = default_nvidia_values(&self.gpu_name);
+        let mut cache = default_nvidia_values(&self.gpu_name);
+        Self::sync_cache_from_drs(&rt, &mut cache);
+        *self.settings_cache.lock().unwrap() = cache;
         Ok(())
     }
 
+    /// NVIDIA's video enhancements (RTX Video Super Resolution / HDR) live in NVIDIA App,
+    /// not in DRS, so there is nothing driver-backed to list.
     fn list_video_settings(&self, _adapter: &GpuId) -> Result<Vec<SettingDescriptor>, BackendError> {
-        let cache = self.settings_cache.lock().unwrap();
-        let hdr = *self.hdr_active.lock().unwrap();
-        Ok(build_nvidia_video_descriptors(&cache, hdr))
+        Ok(Vec::new())
     }
 
     fn apply_video_setting(
         &self,
         _adapter: &GpuId,
         setting_id: &str,
-        value: &SettingValue,
+        _value: &SettingValue,
     ) -> Result<(), BackendError> {
-        self.settings_cache
-            .lock()
-            .unwrap()
-            .insert(setting_id.to_string(), value.clone());
-        Ok(())
-    }
-}
-
-/// Bool controls whose DRS value means the opposite ("Trilinear optimization": 0 = on).
-fn bool_inverted(setting_id: &str) -> bool {
-    setting_id == "nv.tex_trilinear"
-}
-
-/// UI option id -> DRS DWORD, following the value lists `NvAPI_DRS_EnumAvailableSettingValues`
-/// reports for each setting.
-fn encode_drs_dword(setting_id: &str, ui_id: u32) -> u32 {
-    match (setting_id, ui_id) {
-        ("nv.low_latency", v) => v.min(2),
-        ("nv.dlss_preset", 1) => 0x00FF_FFFF, // Latest
-        ("nv.dlss_sr", 1) => 4,               // DLAA
-        ("nv.dlss_sr", 2) => 2,               // Quality
-        ("nv.dlss_sr", 3) => 1,               // Balanced
-        ("nv.dlss_sr", 4) => 0,               // Performance
-        ("nv.dlss_sr", 5) => 5,               // Ultra performance
-        ("nv.dlss_sr", _) => 3,               // Application (snippet) controlled
-        ("nv.power_mode", 1) => 1,            // Prefer maximum performance
-        ("nv.power_mode", _) => 5,            // Normal (optimal power)
-        ("nv.vsync", 1) => 0x0841_6747,       // Force off
-        ("nv.vsync", 2) => 0x4781_4940,       // Force on
-        ("nv.vsync", 3) => 0x1888_8888,       // Fast
-        ("nv.vsync", _) => 0x6092_5292,       // Use the 3D application setting
-        ("nv.threaded_opt", 1) => 2,          // Off
-        ("nv.threaded_opt", 2) => 1,          // On
-        ("nv.tex_quality", 0) => 0xFFFF_FFF6, // High quality
-        ("nv.tex_quality", 2) => 0x0A,        // Performance
-        ("nv.tex_quality", 3) => 0x14,        // High performance
-        ("nv.tex_quality", _) => 0,           // Quality
-        ("nv.shader_cache", 0) => 0x4000,     // Driver default reported by the driver
-        ("nv.shader_cache", 1) => 0,          // Disabled
-        (_, v) => v,
-    }
-}
-
-fn decode_drs_dword(setting_id: &str, raw: u32) -> u32 {
-    match (setting_id, raw) {
-        ("nv.low_latency", v) => v.min(2),
-        ("nv.dlss_preset", 0x00FF_FFFF) => 1,
-        ("nv.dlss_sr", 4) => 1,
-        ("nv.dlss_sr", 2) => 2,
-        ("nv.dlss_sr", 1) => 3,
-        ("nv.dlss_sr", 0) => 4,
-        ("nv.dlss_sr", 5) => 5,
-        ("nv.dlss_sr", _) => 0,
-        ("nv.power_mode", 1) => 1,
-        ("nv.power_mode", _) => 0,
-        ("nv.vsync", 0x0841_6747) => 1,
-        ("nv.vsync", 0x4781_4940) => 2,
-        ("nv.vsync", 0x1888_8888) => 3,
-        ("nv.vsync", _) => 0,
-        ("nv.threaded_opt", 2) => 1,
-        ("nv.threaded_opt", 1) => 2,
-        ("nv.threaded_opt", _) => 0,
-        ("nv.tex_quality", 0xFFFF_FFF6) => 0,
-        ("nv.tex_quality", 0x0A) => 2,
-        ("nv.tex_quality", 0x14) => 3,
-        ("nv.tex_quality", _) => 1,
-        ("nv.shader_cache", 0x4000) => 0,
-        ("nv.shader_cache", 0) => 1,
-        (_, v) => v,
+        Err(BackendError::Unsupported(setting_id.into()))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn low_latency_maps_to_cpl_state() {
-        assert_eq!(drs_id_for_setting("nv.low_latency"), Some(DRS_LOW_LATENCY_CPL_STATE));
-        assert_eq!(encode_drs_dword("nv.low_latency", 0), 0);
-        assert_eq!(encode_drs_dword("nv.low_latency", 1), 1);
-        assert_eq!(encode_drs_dword("nv.low_latency", 2), 2);
-        assert_eq!(decode_drs_dword("nv.low_latency", 2), 2);
-    }
-
-    #[test]
-    fn drs_value_tables_round_trip() {
-        for (key, ui) in [
-            ("nv.vsync", 0..4),
-            ("nv.threaded_opt", 0..3),
-            ("nv.tex_quality", 0..4),
-            ("nv.power_mode", 0..2),
-            ("nv.shader_cache", 0..2),
-            ("nv.dlss_sr", 0..6),
-        ] {
-            for v in ui {
-                assert_eq!(decode_drs_dword(key, encode_drs_dword(key, v)), v, "{key}={v}");
-            }
-        }
-        assert_eq!(encode_drs_dword("nv.vsync", 0), 0x6092_5292);
-        assert_eq!(encode_drs_dword("nv.dlss_preset", 1), 0x00FF_FFFF);
-        assert!(bool_inverted("nv.tex_trilinear"));
-    }
 
     #[test]
     fn smoke_nvidia_nvapi_read_only() {
@@ -731,9 +577,8 @@ mod tests {
                 let list_3d = backend
                     .list_3d_settings(&adapters[0].id, &SettingScope::Global)
                     .unwrap();
-                assert!(list_3d.len() >= 29);
-                let list_video = backend.list_video_settings(&adapters[0].id).unwrap();
-                assert_eq!(list_video.len(), 3);
+                assert!(list_3d.len() >= 17);
+                assert!(backend.list_video_settings(&adapters[0].id).unwrap().is_empty());
             }
             Err(BackendError::DllNotFound(_)) => {}
             Err(e) => panic!("Unexpected NVIDIA NVAPI error: {e}"),

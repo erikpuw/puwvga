@@ -1,7 +1,5 @@
 use crate::nvapi_abi::*;
-use puwvga_core::{
-    SettingControl, SettingDescriptor, SettingLockReason, SettingOption, SettingValue,
-};
+use puwvga_core::{SettingControl, SettingDescriptor, SettingOption, SettingValue};
 use std::collections::BTreeMap;
 
 fn opt(id: u32, label: &str) -> SettingOption {
@@ -12,143 +10,344 @@ fn opt(id: u32, label: &str) -> SettingOption {
     }
 }
 
+/// GeForce RTX generation from the marketing name ("RTX 4060 Laptop GPU" -> 4), `None` for
+/// non-RTX parts. Decides which NVIDIA App features exist on this GPU.
+fn rtx_series(gpu_name: &str) -> Option<u32> {
+    let rest = &gpu_name[gpu_name.find("RTX ")? + 4..];
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    match digits.len() {
+        4 => digits[..2].parse::<u32>().ok().map(|n| n / 10),
+        3 => digits[..1].parse().ok(),
+        _ => None,
+    }
+}
+
+const VSYNC_APP: u32 = 0x6092_5292;
+const VSYNC_OFF: u32 = 0x0841_6747;
+const VSYNC_ON: u32 = 0x4781_4940;
+const VSYNC_FAST: u32 = 0x1888_8888;
+const VSYNC_HALF_REFRESH: u32 = 0x3261_0244;
+const TEAR_STANDARD: u32 = 0x9686_1077;
+const TEAR_ADAPTIVE: u32 = 0x9994_1284;
+const DLSS_PRESET_RECOMMENDED: u32 = 0x00FF_FFFF;
+const DLSS_FG_PRESET_RECOMMENDED: u32 = 0x00FF_FFFE;
+const DLSS_MODE_APP: u32 = 3;
+/// Driver default disk cache size, written when the user picks "Driver Default".
+const SHADER_CACHE_DEFAULT_SIZE: u32 = 0x4000;
+
+/// Settings whose stored value means the opposite of the toggle ("Trilinear optimization": 0 = on).
+fn bool_inverted(setting_id: &str) -> bool {
+    setting_id == "nv.tex_trilinear"
+}
+
+fn bool_key(setting_id: &str) -> Option<u32> {
+    Some(match setting_id {
+        "nv.smooth_motion" => DRS_SMOOTH_MOTION,
+        "nv.rtx_dyn_vibrance" => DRS_RTX_DYNAMIC_VIBRANCE,
+        "nv.fxaa" => DRS_FXAA_ENABLE,
+        "nv.mfaa" => DRS_MFAA,
+        "nv.tex_aniso_opt" => DRS_TEX_ANISO_OPT,
+        "nv.tex_trilinear" => DRS_TEX_TRILINEAR_OPT,
+        _ => return None,
+    })
+}
+
+/// Enum settings whose UI option id is the stored DWORD itself.
+fn identity_key(setting_id: &str) -> Option<u32> {
+    Some(match setting_id {
+        "nv.cuda_fallback" => DRS_CUDA_SYSMEM_FALLBACK,
+        "nv.max_fps" => DRS_MAX_FRAME_RATE,
+        "nv.bg_max_fps" => DRS_IDLE_MAX_FRAME_RATE,
+        "nv.opengl_gdi" => DRS_OPENGL_GDI_COMPAT,
+        "nv.vk_present" => DRS_VK_PRESENT_METHOD,
+        "nv.tex_lod_bias" => DRS_TEX_NEG_LOD_BIAS,
+        _ => return None,
+    })
+}
+
+fn enum_of(cache: &BTreeMap<String, SettingValue>, key: &str) -> u32 {
+    match cache.get(key) {
+        Some(SettingValue::EnumId(v)) => *v,
+        _ => 0,
+    }
+}
+
+/// DLSS SR/RR overrides as NVIDIA App writes them: both follow the model preset and the
+/// Super Resolution mode together, with Streamline override on whenever either is set.
+fn dlss_writes(preset: u32, sr: u32, fg: u32) -> Vec<(u32, u32)> {
+    let on = preset != 0 || sr != 0;
+    let mode = match sr {
+        1 => 4, // DLAA
+        2 => 2, // Quality
+        3 => 1, // Balanced
+        4 => 0, // Performance
+        5 => 5, // Ultra performance
+        _ => DLSS_MODE_APP,
+    };
+    let ratio = match sr {
+        2 => 0x43,
+        3 => 0x3A,
+        4 => 0x32,
+        5 => 0x21,
+        _ => 0,
+    };
+    let sr_preset = match (on, preset) {
+        (false, _) => 0,
+        (true, 0 | 1) => DLSS_PRESET_RECOMMENDED,
+        (true, letter) => letter,
+    };
+    let rr_preset = if on { DLSS_PRESET_RECOMMENDED } else { 0 };
+    let mut w = vec![
+        (DRS_DLSS_SR_OVERRIDE, u32::from(on)),
+        (DRS_DLSS_RR_OVERRIDE, u32::from(on)),
+        (DRS_STREAMLINE_OVERRIDE, u32::from(on)),
+        (DRS_DLSS_SR_PRESET, sr_preset),
+        (DRS_DLSS_RR_PRESET, rr_preset),
+        (DRS_DLSS_SR_MODE, mode),
+        (DRS_DLSS_RR_MODE, mode),
+        (DRS_DLSS_SR_RATIO, ratio),
+        (DRS_DLSS_RR_RATIO, ratio),
+    ];
+    if preset != 0 {
+        w.extend([(DRS_DLSS_FG_OVERRIDE, 1), (DRS_DLSS_FG_PRESET, DLSS_FG_PRESET_RECOMMENDED)]);
+    } else if fg == 0 {
+        w.extend([(DRS_DLSS_FG_OVERRIDE, 0), (DRS_DLSS_FG_PRESET, 0)]);
+    }
+    w
+}
+
+/// Every DRS key and DWORD a UI change writes, in one place, matching what NVIDIA Control Panel
+/// and NVIDIA App write for the same choice. `None` for settings that are not DRS-backed.
+pub fn drs_writes(
+    setting_id: &str,
+    value: &SettingValue,
+    cache: &BTreeMap<String, SettingValue>,
+) -> Option<Vec<(u32, u32)>> {
+    if let (Some(key), SettingValue::Bool(b)) = (bool_key(setting_id), value) {
+        return Some(vec![(key, u32::from(*b != bool_inverted(setting_id)))]);
+    }
+    let SettingValue::EnumId(v) = *value else {
+        return None;
+    };
+    if let Some(key) = identity_key(setting_id) {
+        return Some(vec![(key, v)]);
+    }
+    Some(match setting_id {
+        "nv.dlss_preset" => dlss_writes(v, enum_of(cache, "nv.dlss_sr"), enum_of(cache, "nv.dlss_fg")),
+        "nv.dlss_sr" => dlss_writes(enum_of(cache, "nv.dlss_preset"), v, enum_of(cache, "nv.dlss_fg")),
+        "nv.dlss_fg" => {
+            let keep_gate = v != 0 || enum_of(cache, "nv.dlss_preset") != 0;
+            vec![
+                (DRS_DLSS_FG_OVERRIDE, u32::from(keep_gate)),
+                (DRS_DLSSG_MODE, if v != 0 { 2 } else { 0 }), // 2 = fixed count
+                (DRS_DLSSG_MULTI_FRAME_COUNT, v),
+            ]
+        }
+        // Control Panel writes all three keys: Off (0,0,0), On (1,1,0), Ultra (2,1,1).
+        "nv.low_latency" => vec![
+            (DRS_LOW_LATENCY_CPL_STATE, v.min(2)),
+            (DRS_PRERENDER_LIMIT, u32::from(v != 0)),
+            (DRS_FRL_LOW_LATENCY, u32::from(v == 2)),
+        ],
+        "nv.power_mode" => vec![(DRS_POWER_MANAGEMENT, if v == 1 { 1 } else { 5 })],
+        "nv.shader_cache" => match v {
+            1 => vec![(DRS_SHADER_CACHE_ENABLE, 0)],
+            0 => vec![(DRS_SHADER_CACHE_ENABLE, 1), (DRS_SHADER_CACHE_SIZE, SHADER_CACHE_DEFAULT_SIZE)],
+            size => vec![(DRS_SHADER_CACHE_ENABLE, 1), (DRS_SHADER_CACHE_SIZE, size)],
+        },
+        "nv.vsync" => {
+            let mode = match v {
+                1 => VSYNC_OFF,
+                2 | 4 => VSYNC_ON,
+                3 => VSYNC_FAST,
+                5 => VSYNC_HALF_REFRESH,
+                _ => VSYNC_APP,
+            };
+            let tear = if v >= 4 { TEAR_ADAPTIVE } else { TEAR_STANDARD };
+            vec![(DRS_VSYNC_MODE, mode), (DRS_VSYNC_TEAR_CONTROL, tear)]
+        }
+        // Forcing a level also clamps negative LOD bias, as Control Panel does.
+        "nv.af" => match v {
+            0 => vec![(DRS_ANISO_MODE, 0), (DRS_TEX_NEG_LOD_BIAS, 0)],
+            level => vec![
+                (DRS_ANISO_MODE, 1),
+                (DRS_ANISO_LEVEL, level),
+                (DRS_TEX_NEG_LOD_BIAS, u32::from(level >= 2)),
+            ],
+        },
+        "nv.aa_trans" => vec![
+            (DRS_TRANSPARENCY_MSAA, if v == 1 { 4 } else { 0 }),
+            (
+                DRS_TRANSPARENCY_SSAA,
+                match v {
+                    2 => 0x14,
+                    4 => 0x24,
+                    8 => 0x34,
+                    _ => 0,
+                },
+            ),
+        ],
+        // Performance and High performance also turn on anisotropic sample optimization.
+        "nv.tex_quality" => vec![
+            (
+                DRS_TEX_QUALITY,
+                match v {
+                    0 => 0xFFFF_FFF6,
+                    2 => 0x0A,
+                    3 => 0x14,
+                    _ => 0,
+                },
+            ),
+            (DRS_TEX_ANISO_OPT, u32::from(v >= 2)),
+        ],
+        "nv.threaded_opt" => vec![(
+            DRS_THREADED_OPT,
+            match v {
+                1 => 2,
+                2 => 1,
+                _ => 0,
+            },
+        )],
+        _ => return None,
+    })
+}
+
+/// Reads one UI setting back from DRS. `read` returns the effective DWORD of a key (the user
+/// value, or the driver default when the key is not set).
+pub fn drs_read(setting_id: &str, read: &dyn Fn(u32) -> Option<u32>) -> Option<SettingValue> {
+    if let Some(key) = bool_key(setting_id) {
+        return Some(SettingValue::Bool((read(key)? != 0) != bool_inverted(setting_id)));
+    }
+    if let Some(key) = identity_key(setting_id) {
+        return Some(SettingValue::EnumId(read(key)?));
+    }
+    let on = |key| read(key).unwrap_or(0) != 0;
+    let ui = match setting_id {
+        "nv.dlss_preset" => match (on(DRS_DLSS_SR_OVERRIDE), read(DRS_DLSS_SR_PRESET)?) {
+            (false, _) => 0,
+            (true, DLSS_PRESET_RECOMMENDED | 0) => 1,
+            (true, letter) => letter,
+        },
+        "nv.dlss_sr" if !on(DRS_DLSS_SR_OVERRIDE) => 0,
+        "nv.dlss_sr" => match read(DRS_DLSS_SR_MODE)? {
+            4 => 1,
+            2 => 2,
+            1 => 3,
+            0 => 4,
+            5 => 5,
+            _ => 0,
+        },
+        "nv.dlss_fg" if !on(DRS_DLSS_FG_OVERRIDE) || !on(DRS_DLSSG_MODE) => 0,
+        "nv.dlss_fg" => read(DRS_DLSSG_MULTI_FRAME_COUNT)?,
+        "nv.low_latency" => match read(DRS_LOW_LATENCY_CPL_STATE) {
+            Some(state) => state.min(2),
+            None => u32::from(on(DRS_PRERENDER_LIMIT)),
+        },
+        "nv.power_mode" => u32::from(read(DRS_POWER_MANAGEMENT)? == 1),
+        "nv.shader_cache" if !on(DRS_SHADER_CACHE_ENABLE) => 1,
+        "nv.shader_cache" => match read(DRS_SHADER_CACHE_SIZE)? {
+            SHADER_CACHE_DEFAULT_SIZE => 0,
+            0 => 1,
+            size => size,
+        },
+        "nv.vsync" => match (read(DRS_VSYNC_MODE)?, read(DRS_VSYNC_TEAR_CONTROL)) {
+            (VSYNC_OFF, _) => 1,
+            (VSYNC_ON, Some(TEAR_ADAPTIVE)) => 4,
+            (VSYNC_ON, _) => 2,
+            (VSYNC_FAST, _) => 3,
+            (VSYNC_HALF_REFRESH, _) => 5,
+            _ => 0,
+        },
+        "nv.af" if !on(DRS_ANISO_MODE) => 0,
+        "nv.af" => read(DRS_ANISO_LEVEL)?,
+        "nv.aa_trans" => match read(DRS_TRANSPARENCY_SSAA).unwrap_or(0) {
+            0x14 => 2,
+            0x24 => 4,
+            0x34 => 8,
+            _ => u32::from(read(DRS_TRANSPARENCY_MSAA).unwrap_or(0) == 4),
+        },
+        "nv.tex_quality" => match read(DRS_TEX_QUALITY)? {
+            0xFFFF_FFF6 => 0,
+            0x0A => 2,
+            0x14 => 3,
+            _ => 1,
+        },
+        "nv.threaded_opt" => match read(DRS_THREADED_OPT)? {
+            2 => 1,
+            1 => 2,
+            _ => 0,
+        },
+        _ => return None,
+    };
+    Some(SettingValue::EnumId(ui))
+}
+
+/// Default value of every setting this GPU lists, keyed by setting id.
 pub fn default_nvidia_values(gpu_name: &str) -> BTreeMap<String, SettingValue> {
-    let _ = gpu_name;
-    BTreeMap::from([
-        ("nv.dlss_preset".into(), SettingValue::EnumId(0)),
-        ("nv.dlss_fg".into(), SettingValue::EnumId(0)),
-        ("nv.dlss_sr".into(), SettingValue::EnumId(0)),
-        ("nv.smooth_motion".into(), SettingValue::Bool(false)),
-        ("nv.low_latency".into(), SettingValue::EnumId(0)),
-        ("nv.auto_disp_switch".into(), SettingValue::Bool(false)),
-        ("nv.battery_boost".into(), SettingValue::Bool(true)),
-        ("nv.cuda_fallback".into(), SettingValue::EnumId(0)),
-        ("nv.dsr_factors".into(), SettingValue::EnumId(0)),
-        ("nv.gpu_assign".into(), SettingValue::EnumId(1)),
-        ("nv.image_scaling".into(), SettingValue::EnumId(0)),
-        ("nv.max_fps".into(), SettingValue::EnumId(0)),
-        ("nv.opengl_gdi".into(), SettingValue::EnumId(0)),
-        ("nv.power_mode".into(), SettingValue::EnumId(1)),
-        ("nv.rtx_dyn_vibrance".into(), SettingValue::Bool(false)),
-        ("nv.rtx_hdr_game".into(), SettingValue::Bool(false)),
-        ("nv.shader_cache".into(), SettingValue::EnumId(0)),
-        ("nv.vsync".into(), SettingValue::EnumId(0)),
-        ("nv.vr_vrss".into(), SettingValue::EnumId(0)),
-        ("nv.vk_present".into(), SettingValue::EnumId(0)),
-        // Legacy Settings (11)
-        ("nv.af".into(), SettingValue::EnumId(0)),
-        ("nv.fxaa".into(), SettingValue::Bool(false)),
-        ("nv.aa_trans".into(), SettingValue::EnumId(0)),
-        ("nv.bg_max_fps".into(), SettingValue::EnumId(0)),
-        ("nv.mfaa".into(), SettingValue::Bool(false)),
-        ("nv.physx".into(), SettingValue::EnumId(0)),
-        ("nv.tex_aniso_opt".into(), SettingValue::Bool(false)),
-        ("nv.tex_lod_bias".into(), SettingValue::EnumId(0)),
-        ("nv.tex_quality".into(), SettingValue::EnumId(1)),
-        ("nv.tex_trilinear".into(), SettingValue::Bool(true)),
-        ("nv.threaded_opt".into(), SettingValue::EnumId(0)),
-        // Video (3)
-        ("nv.video_vsr".into(), SettingValue::EnumId(1)),
-        ("nv.video_hdr".into(), SettingValue::Bool(false)),
-        ("nv.video_range".into(), SettingValue::EnumId(1)),
-    ])
+    build_nvidia_3d_descriptors(&BTreeMap::new(), gpu_name)
+        .into_iter()
+        .map(|d| (d.id, d.default_value))
+        .collect()
 }
 
-/// Maps a UI setting ID to its official NVAPI DRS setting ID when directly backed by `nvdrsdb.bin`.
-/// On/off key that must be enabled before the setting's own value takes effect.
-/// When the gate is off (or absent) the UI shows option 0 ("application controlled").
-pub fn drs_gate_for_setting(setting_id: &str) -> Option<u32> {
-    match setting_id {
-        "nv.af" => Some(DRS_ANISO_MODE),
-        "nv.dlss_sr" => Some(DRS_DLSS_SR_OVERRIDE),
-        "nv.dlss_fg" => Some(DRS_DLSS_FG_OVERRIDE),
-        _ => None,
-    }
+struct Item<'a> {
+    id: &'a str,
+    legacy: bool,
+    label: &'a str,
+    desc_vi: &'a str,
+    desc_en: &'a str,
+    control: SettingControl,
+    default: SettingValue,
 }
 
-pub fn drs_id_for_setting(setting_id: &str) -> Option<u32> {
-    match setting_id {
-        "nv.dlss_preset" => Some(DRS_DLSS_SR_PRESET),
-        "nv.dlss_fg" => Some(DRS_DLSSG_MULTI_FRAME_COUNT),
-        "nv.dlss_sr" => Some(DRS_DLSS_SR_MODE),
-        "nv.low_latency" => Some(DRS_LOW_LATENCY_CPL_STATE),
-        "nv.cuda_fallback" => Some(DRS_CUDA_SYSMEM_FALLBACK),
-        "nv.smooth_motion" => Some(DRS_SMOOTH_MOTION),
-        "nv.rtx_dyn_vibrance" => Some(DRS_RTX_DYNAMIC_VIBRANCE),
-        "nv.max_fps" => Some(DRS_MAX_FRAME_RATE),
-        "nv.power_mode" => Some(DRS_POWER_MANAGEMENT),
-        "nv.shader_cache" => Some(DRS_SHADER_CACHE_SIZE),
-        "nv.vsync" => Some(DRS_VSYNC_MODE),
-        "nv.af" => Some(DRS_ANISO_LEVEL),
-        "nv.fxaa" => Some(DRS_FXAA_ENABLE),
-        "nv.bg_max_fps" => Some(DRS_IDLE_MAX_FRAME_RATE),
-        "nv.tex_aniso_opt" => Some(DRS_TEX_ANISO_OPT),
-        "nv.tex_lod_bias" => Some(DRS_TEX_NEG_LOD_BIAS),
-        "nv.tex_quality" => Some(DRS_TEX_QUALITY),
-        "nv.tex_trilinear" => Some(DRS_TEX_TRILINEAR_OPT),
-        "nv.threaded_opt" => Some(DRS_THREADED_OPT),
-        _ => None,
-    }
-}
-
+/// The NVIDIA 3D settings NVIDIA App or Control Panel offer on this GPU, each backed by DRS
+/// keys in `drs_writes`. Controls the vendor apps keep outside DRS are not listed.
 pub fn build_nvidia_3d_descriptors(
     cache: &BTreeMap<String, SettingValue>,
     gpu_name: &str,
-    is_laptop: bool,
-    hdr_active: bool,
 ) -> Vec<SettingDescriptor> {
-    let get = |id: &str, def: SettingValue| cache.get(id).cloned().unwrap_or(def);
-    let main_sec = "NVIDIA Driver Settings (DRS · nvdrsdb.bin)";
-    let legacy_sec = "Legacy Settings (NVIDIA DRS)";
-
-    let mut list = vec![
-        SettingDescriptor {
-            id: "nv.dlss_preset".into(),
-            section: main_sec.into(),
-            is_legacy: false,
-            label_vi: "DLSS Override - Model Presets".into(),
-            label_en: "DLSS Override - Model Presets".into(),
-            desc_vi: "Ghi đè model AI DLSS trực tiếp qua DRS (không giới hạn whitelist NVIDIA App)".into(),
-            desc_en: "Override DLSS AI model preset directly via DRS (bypasses app whitelist)".into(),
+    let series = rtx_series(gpu_name);
+    let rtx = series.is_some();
+    let mut items = Vec::new();
+    if rtx {
+        items.push(Item {
+            id: "nv.dlss_preset",
+            legacy: false,
+            label: "DLSS Override - Model Presets",
+            desc_vi: "Ghi đè model AI DLSS (Super Resolution, Ray Reconstruction, Frame Generation)",
+            desc_en: "Override the DLSS AI model (Super Resolution, Ray Reconstruction, Frame Generation)",
             control: SettingControl::Enum(vec![
                 opt(0, "Use 3D app setting"),
-                opt(1, "Latest"),
+                opt(1, "Recommended"),
+                opt(13, "Preset M (Transformer 2)"),
+                opt(12, "Preset L (Transformer 2)"),
                 opt(11, "Preset K (Transformer)"),
-                opt(10, "Preset J"),
-                opt(5, "Preset E"),
+                opt(10, "Preset J (Transformer)"),
             ]),
-            value: get("nv.dlss_preset", SettingValue::EnumId(0)),
-            default_value: SettingValue::EnumId(0),
-            supported: true,
-            lock_reason: None,
-        },
-        SettingDescriptor {
-            id: "nv.dlss_fg".into(),
-            section: main_sec.into(),
-            is_legacy: false,
-            label_vi: "DLSS Override - Frame Generation Mode".into(),
-            label_en: "DLSS Override - Frame Generation Mode".into(),
-            desc_vi: "Ghi đè hệ số tạo khung hình DLSS Frame Generation (3x/4x chỉ cho RTX 50)".into(),
-            desc_en: "Override DLSS Frame Generation multiplier (3x/4x requires RTX 50)".into(),
-            control: SettingControl::Enum(vec![
-                opt(0, "Use 3D app setting"),
-                opt(1, "2x"),
-                opt(2, "3x (RTX 50)"),
-                opt(3, "4x (RTX 50)"),
-            ]),
-            value: get("nv.dlss_fg", SettingValue::EnumId(0)),
-            default_value: SettingValue::EnumId(0),
-            supported: true,
-            lock_reason: None,
-        },
-        SettingDescriptor {
-            id: "nv.dlss_sr".into(),
-            section: main_sec.into(),
-            is_legacy: false,
-            label_vi: "DLSS Override - Super Resolution Mode".into(),
-            label_en: "DLSS Override - Super Resolution Mode".into(),
-            desc_vi: "Ghi đè tỷ lệ dựng hình DLSS Super Resolution / DLAA".into(),
-            desc_en: "Override DLSS Super Resolution scale or force DLAA".into(),
+            default: SettingValue::EnumId(0),
+        });
+        if series.is_some_and(|s| s >= 5) {
+            items.push(Item {
+                id: "nv.dlss_fg",
+                legacy: false,
+                label: "DLSS Override - Frame Generation Mode",
+                desc_vi: "Ghi đè hệ số tạo khung hình DLSS Multi Frame Generation",
+                desc_en: "Override the DLSS Multi Frame Generation multiplier",
+                control: SettingControl::Enum(vec![
+                    opt(0, "Use 3D app setting"),
+                    opt(1, "2x"),
+                    opt(2, "3x"),
+                    opt(3, "4x"),
+                ]),
+                default: SettingValue::EnumId(0),
+            });
+        }
+        items.push(Item {
+            id: "nv.dlss_sr",
+            legacy: false,
+            label: "DLSS Override - Super Resolution Mode",
+            desc_vi: "Ghi đè tỷ lệ dựng hình DLSS Super Resolution / DLAA",
+            desc_en: "Override DLSS Super Resolution scale or force DLAA",
             control: SettingControl::Enum(vec![
                 opt(0, "Use 3D app setting"),
                 opt(1, "DLAA (100%)"),
@@ -157,155 +356,49 @@ pub fn build_nvidia_3d_descriptors(
                 opt(4, "Performance (50%)"),
                 opt(5, "Ultra Performance (33%)"),
             ]),
-            value: get("nv.dlss_sr", SettingValue::EnumId(0)),
-            default_value: SettingValue::EnumId(0),
-            supported: true,
-            lock_reason: None,
-        },
-        SettingDescriptor {
-            id: "nv.smooth_motion".into(),
-            section: main_sec.into(),
-            is_legacy: false,
-            label_vi: "Smooth Motion".into(),
-            label_en: "Smooth Motion".into(),
-            desc_vi: "Tạo khung hình trung gian cấp driver cho game DX11/DX12".into(),
-            desc_en: "Driver-level frame interpolation for DX11/DX12 titles".into(),
-            control: SettingControl::Toggle,
-            value: get("nv.smooth_motion", SettingValue::Bool(false)),
-            default_value: SettingValue::Bool(false),
-            supported: true,
-            lock_reason: None,
-        },
-        SettingDescriptor {
-            id: "nv.low_latency".into(),
-            section: main_sec.into(),
-            is_legacy: false,
-            label_vi: "Low Latency Mode".into(),
-            label_en: "Low Latency Mode".into(),
-            desc_vi: "On: giới hạn 1 khung hình chờ CPU → GPU. Ultra: thêm giới hạn khung hình độ trễ thấp".into(),
-            desc_en: "On: limit the render queue to 1 frame. Ultra: also enables the low latency frame limiter".into(),
-            control: SettingControl::Enum(vec![opt(0, "Off"), opt(1, "On"), opt(2, "Ultra")]),
-            value: get("nv.low_latency", SettingValue::EnumId(0)),
-            default_value: SettingValue::EnumId(0),
-            supported: true,
-            lock_reason: None,
-        },
-    ];
-
-    if is_laptop {
-        list.push(SettingDescriptor {
-            id: "nv.auto_disp_switch".into(),
-            section: main_sec.into(),
-            is_legacy: false,
-            label_vi: "Automatic Display Switching".into(),
-            label_en: "Automatic Display Switching".into(),
-            desc_vi: "Tự chuyển xuất hình sang dGPU khi vào game (Advanced Optimus)".into(),
-            desc_en: "Automatically switch display to dGPU for 3D apps (Advanced Optimus)".into(),
-            control: SettingControl::Toggle,
-            value: get("nv.auto_disp_switch", SettingValue::Bool(false)),
-            default_value: SettingValue::Bool(false),
-            supported: true,
-            lock_reason: None,
-        });
-        list.push(SettingDescriptor {
-            id: "nv.battery_boost".into(),
-            section: main_sec.into(),
-            is_legacy: false,
-            label_vi: "BatteryBoost".into(),
-            label_en: "BatteryBoost".into(),
-            desc_vi: "Tối ưu FPS và điện năng GPU khi laptop chạy pin".into(),
-            desc_en: "Optimize GPU power & frame pacing on laptop battery".into(),
-            control: SettingControl::Toggle,
-            value: get("nv.battery_boost", SettingValue::Bool(true)),
-            default_value: SettingValue::Bool(true),
-            supported: true,
-            lock_reason: None,
+            default: SettingValue::EnumId(0),
         });
     }
-
-    list.extend([
-        SettingDescriptor {
-            id: "nv.cuda_fallback".into(),
-            section: main_sec.into(),
-            is_legacy: false,
-            label_vi: "CUDA Memory Fallback".into(),
-            label_en: "CUDA Memory Fallback".into(),
-            desc_vi: "Cho phép hoặc chặn tràn VRAM sang RAM hệ thống khi chạy CUDA".into(),
-            desc_en: "Control system memory fallback when VRAM is full".into(),
+    if series.is_some_and(|s| s >= 4) {
+        items.push(Item {
+            id: "nv.smooth_motion",
+            legacy: false,
+            label: "Smooth Motion",
+            desc_vi: "Tạo khung hình trung gian cấp driver cho game DX11/DX12",
+            desc_en: "Driver-level frame interpolation for DX11/DX12 titles",
+            control: SettingControl::Toggle,
+            default: SettingValue::Bool(false),
+        });
+    }
+    items.extend([
+        Item {
+            id: "nv.low_latency",
+            legacy: false,
+            label: "Low Latency Mode",
+            desc_vi: "On: giới hạn 1 khung hình chờ CPU → GPU. Ultra: thêm giới hạn khung hình độ trễ thấp",
+            desc_en: "On: limit the render queue to 1 frame. Ultra: also enables the low latency frame limiter",
+            control: SettingControl::Enum(vec![opt(0, "Off"), opt(1, "On"), opt(2, "Ultra")]),
+            default: SettingValue::EnumId(0),
+        },
+        Item {
+            id: "nv.cuda_fallback",
+            legacy: false,
+            label: "CUDA - Sysmem Fallback Policy",
+            desc_vi: "Cho phép hoặc chặn tràn VRAM sang RAM hệ thống khi chạy CUDA",
+            desc_en: "Control system memory fallback when VRAM is full",
             control: SettingControl::Enum(vec![
                 opt(0, "Driver Default"),
                 opt(2, "Prefer No Sysmem Fallback"),
                 opt(1, "Prefer Sysmem Fallback"),
             ]),
-            value: get("nv.cuda_fallback", SettingValue::EnumId(0)),
-            default_value: SettingValue::EnumId(0),
-            supported: true,
-            lock_reason: None,
+            default: SettingValue::EnumId(0),
         },
-        SettingDescriptor {
-            id: "nv.dsr_factors".into(),
-            section: main_sec.into(),
-            is_legacy: false,
-            label_vi: "DSR - Factors".into(),
-            label_en: "DSR - Factors".into(),
-            desc_vi: "Dựng hình độ phân giải cao hơn màn hình rồi nén xuống (DLDSR / Legacy)".into(),
-            desc_en: "Dynamic Super Resolution scaling factors".into(),
-            control: SettingControl::Enum(vec![
-                opt(0, "Off"),
-                opt(1, "1.78x DL"),
-                opt(2, "2.25x DL"),
-                opt(3, "2.00x (Legacy)"),
-                opt(4, "4.00x (Legacy)"),
-            ]),
-            value: get("nv.dsr_factors", SettingValue::EnumId(0)),
-            default_value: SettingValue::EnumId(0),
-            supported: true,
-            lock_reason: None,
-        },
-        SettingDescriptor {
-            id: "nv.gpu_assign".into(),
-            section: main_sec.into(),
-            is_legacy: false,
-            label_vi: "GPU App Assignment".into(),
-            label_en: "GPU App Assignment".into(),
-            desc_vi: "Chỉ định GPU ưu tiên chạy ứng dụng đồ họa".into(),
-            desc_en: "Preferred GPU for OpenGL / Vulkan / 3D rendering".into(),
-            control: SettingControl::Enum(vec![
-                opt(0, "Auto-select"),
-                opt(1, gpu_name),
-                opt(2, "Integrated Graphics"),
-            ]),
-            value: get("nv.gpu_assign", SettingValue::EnumId(1)),
-            default_value: SettingValue::EnumId(0),
-            supported: true,
-            lock_reason: None,
-        },
-        SettingDescriptor {
-            id: "nv.image_scaling".into(),
-            section: main_sec.into(),
-            is_legacy: false,
-            label_vi: "Image Scaling".into(),
-            label_en: "Image Scaling".into(),
-            desc_vi: "Nâng cấp độ phân giải và làm nét ảnh cấp driver (NIS)".into(),
-            desc_en: "Driver-level NVIDIA Image Scaling & sharpening".into(),
-            control: SettingControl::Enum(vec![
-                opt(0, "Off"),
-                opt(50, "On (50% Sharpen)"),
-                opt(75, "On (75% Sharpen)"),
-            ]),
-            value: get("nv.image_scaling", SettingValue::EnumId(0)),
-            default_value: SettingValue::EnumId(0),
-            supported: true,
-            lock_reason: None,
-        },
-        SettingDescriptor {
-            id: "nv.max_fps".into(),
-            section: main_sec.into(),
-            is_legacy: false,
-            label_vi: "Max Frame Rate".into(),
-            label_en: "Max Frame Rate".into(),
-            desc_vi: "Giới hạn FPS tối đa qua driver NVIDIA".into(),
-            desc_en: "Driver-level maximum frame rate cap".into(),
+        Item {
+            id: "nv.max_fps",
+            legacy: false,
+            label: "Max Frame Rate",
+            desc_vi: "Giới hạn FPS tối đa qua driver NVIDIA",
+            desc_en: "Driver-level maximum frame rate cap",
             control: SettingControl::Enum(vec![
                 opt(0, "Off"),
                 opt(60, "60 FPS"),
@@ -314,89 +407,52 @@ pub fn build_nvidia_3d_descriptors(
                 opt(162, "162 FPS"),
                 opt(240, "240 FPS"),
             ]),
-            value: get("nv.max_fps", SettingValue::EnumId(0)),
-            default_value: SettingValue::EnumId(0),
-            supported: true,
-            lock_reason: None,
+            default: SettingValue::EnumId(0),
         },
-        SettingDescriptor {
-            id: "nv.opengl_gdi".into(),
-            section: main_sec.into(),
-            is_legacy: false,
-            label_vi: "OpenGL GDI Compatibility".into(),
-            label_en: "OpenGL GDI Compatibility".into(),
-            desc_vi: "Tương thích hiển thị cửa sổ OpenGL kết hợp Windows GDI".into(),
-            desc_en: "Compatibility between OpenGL and Windows GDI".into(),
+        Item {
+            id: "nv.opengl_gdi",
+            legacy: false,
+            label: "OpenGL GDI Compatibility",
+            desc_vi: "Tương thích hiển thị cửa sổ OpenGL kết hợp Windows GDI",
+            desc_en: "Compatibility between OpenGL and Windows GDI",
             control: SettingControl::Enum(vec![
-                opt(0, "Auto"),
-                opt(1, "Prefer Performance"),
-                opt(2, "Prefer Compatible"),
+                opt(2, "Auto"),
+                opt(0, "Prefer Performance"),
+                opt(1, "Prefer Compatible"),
             ]),
-            value: get("nv.opengl_gdi", SettingValue::EnumId(0)),
-            default_value: SettingValue::EnumId(0),
-            supported: true,
-            lock_reason: None,
+            default: SettingValue::EnumId(2),
         },
-        SettingDescriptor {
-            id: "nv.power_mode".into(),
-            section: main_sec.into(),
-            is_legacy: false,
-            label_vi: "Power Management Mode".into(),
-            label_en: "Power Management Mode".into(),
-            desc_vi: "Chế độ cấp xung nhịp / điện năng cho ngữ cảnh 3D".into(),
-            desc_en: "3D context clock & power policy".into(),
+        Item {
+            id: "nv.power_mode",
+            legacy: false,
+            label: "Power Management Mode",
+            desc_vi: "Chế độ cấp xung nhịp / điện năng cho ngữ cảnh 3D",
+            desc_en: "3D context clock & power policy",
             control: SettingControl::Enum(vec![
                 opt(0, "Normal"),
                 opt(1, "Prefer Maximum Performance"),
             ]),
-            value: get("nv.power_mode", SettingValue::EnumId(1)),
-            default_value: SettingValue::EnumId(0),
-            supported: true,
-            lock_reason: None,
+            default: SettingValue::EnumId(0),
         },
-        SettingDescriptor {
-            id: "nv.rtx_dyn_vibrance".into(),
-            section: main_sec.into(),
-            is_legacy: false,
-            label_vi: "RTX Dynamic Vibrance".into(),
-            label_en: "RTX Dynamic Vibrance".into(),
-            desc_vi: "Tăng độ rực màu AI thích ứng theo từng khung hình game".into(),
-            desc_en: "AI-assisted per-frame color vibrancy enhancement".into(),
+    ]);
+    if rtx {
+        items.push(Item {
+            id: "nv.rtx_dyn_vibrance",
+            legacy: false,
+            label: "RTX Dynamic Vibrance",
+            desc_vi: "Tăng độ rực màu AI thích ứng theo từng khung hình game",
+            desc_en: "AI-assisted per-frame color vibrancy enhancement",
             control: SettingControl::Toggle,
-            value: get("nv.rtx_dyn_vibrance", SettingValue::Bool(false)),
-            default_value: SettingValue::Bool(false),
-            supported: true,
-            lock_reason: None,
-        },
-        SettingDescriptor {
-            id: "nv.rtx_hdr_game".into(),
-            section: main_sec.into(),
-            is_legacy: false,
-            label_vi: "RTX HDR".into(),
-            label_en: "RTX HDR".into(),
-            desc_vi: "Chuyển đổi game SDR sang HDR bằng AI trên màn hình HDR".into(),
-            desc_en: "AI SDR-to-HDR tone mapping for games on HDR displays".into(),
-            control: SettingControl::Toggle,
-            value: get("nv.rtx_hdr_game", SettingValue::Bool(false)),
-            default_value: SettingValue::Bool(false),
-            supported: hdr_active,
-            lock_reason: if hdr_active {
-                None
-            } else {
-                Some(SettingLockReason {
-                    vi: "Cần bật Windows HDR trên màn hình hỗ trợ HDR".into(),
-                    en: "Requires Windows HDR enabled on an HDR display".into(),
-                })
-            },
-        },
-        SettingDescriptor {
-            id: "nv.shader_cache".into(),
-            section: main_sec.into(),
-            is_legacy: false,
-            label_vi: "Shader Cache".into(),
-            label_en: "Shader Cache".into(),
-            desc_vi: "Dung lượng bộ nhớ đệm shader biên dịch trên đĩa".into(),
-            desc_en: "Disk quota for compiled shader cache".into(),
+            default: SettingValue::Bool(false),
+        });
+    }
+    items.extend([
+        Item {
+            id: "nv.shader_cache",
+            legacy: false,
+            label: "Shader Cache",
+            desc_vi: "Dung lượng bộ nhớ đệm shader biên dịch trên đĩa",
+            desc_en: "Disk quota for compiled shader cache",
             control: SettingControl::Enum(vec![
                 opt(0, "Driver Default"),
                 opt(1, "Disabled"),
@@ -407,75 +463,43 @@ pub fn build_nvidia_3d_descriptors(
                 opt(10240, "10 GB"),
                 opt(0xFFFF_FFFF, "Unlimited"),
             ]),
-            value: get("nv.shader_cache", SettingValue::EnumId(0)),
-            default_value: SettingValue::EnumId(0),
-            supported: true,
-            lock_reason: None,
+            default: SettingValue::EnumId(0),
         },
-        SettingDescriptor {
-            id: "nv.vsync".into(),
-            section: main_sec.into(),
-            is_legacy: false,
-            label_vi: "Vertical Sync".into(),
-            label_en: "Vertical Sync".into(),
-            desc_vi: "Đồng bộ dọc (Use 3D app setting / Off / On / Fast / Adaptive)".into(),
-            desc_en: "Vertical synchronization mode".into(),
+        Item {
+            id: "nv.vsync",
+            legacy: false,
+            label: "Vertical Sync",
+            desc_vi: "Đồng bộ dọc (theo app / Off / On / Fast / Adaptive)",
+            desc_en: "Vertical synchronization mode",
             control: SettingControl::Enum(vec![
                 opt(0, "Use 3D app setting"),
                 opt(1, "Off"),
                 opt(2, "On"),
                 opt(3, "Fast"),
+                opt(4, "Adaptive"),
+                opt(5, "Adaptive (half refresh rate)"),
             ]),
-            value: get("nv.vsync", SettingValue::EnumId(0)),
-            default_value: SettingValue::EnumId(0),
-            supported: true,
-            lock_reason: None,
+            default: SettingValue::EnumId(0),
         },
-        SettingDescriptor {
-            id: "nv.vr_vrss".into(),
-            section: main_sec.into(),
-            is_legacy: false,
-            label_vi: "Virtual Reality - Variable Rate Super Sampling".into(),
-            label_en: "Virtual Reality - Variable Rate Super Sampling".into(),
-            desc_vi: "Tăng nét trung tâm khung hình kính VR bằng Variable Rate Shading".into(),
-            desc_en: "Apply supersampling to center of VR viewport".into(),
+        Item {
+            id: "nv.vk_present",
+            legacy: false,
+            label: "Vulkan/OpenGL Present Method",
+            desc_vi: "Cách xuất khung hình Vulkan/OpenGL",
+            desc_en: "Swapchain presentation path for Vulkan/OpenGL",
             control: SettingControl::Enum(vec![
-                opt(0, "Off"),
-                opt(1, "Adaptive"),
-                opt(2, "Always On"),
+                opt(2, "Auto"),
+                opt(0, "Prefer Native"),
+                opt(1, "Prefer Layered on DXGI Swapchain"),
             ]),
-            value: get("nv.vr_vrss", SettingValue::EnumId(0)),
-            default_value: SettingValue::EnumId(0),
-            supported: true,
-            lock_reason: None,
+            default: SettingValue::EnumId(2),
         },
-        SettingDescriptor {
-            id: "nv.vk_present".into(),
-            section: main_sec.into(),
-            is_legacy: false,
-            label_vi: "Vulkan/OpenGL Present Method".into(),
-            label_en: "Vulkan/OpenGL Present Method".into(),
-            desc_vi: "Cách xuất khung hình Vulkan/OpenGL trên hệ thống Optimus".into(),
-            desc_en: "Swapchain presentation path on hybrid graphics".into(),
-            control: SettingControl::Enum(vec![
-                opt(0, "Auto"),
-                opt(1, "Prefer Native"),
-                opt(2, "Prefer Layered on DXGI Swapchain"),
-            ]),
-            value: get("nv.vk_present", SettingValue::EnumId(0)),
-            default_value: SettingValue::EnumId(0),
-            supported: true,
-            lock_reason: None,
-        },
-        // Legacy Settings (11)
-        SettingDescriptor {
-            id: "nv.af".into(),
-            section: legacy_sec.into(),
-            is_legacy: true,
-            label_vi: "Anisotropic Filtering".into(),
-            label_en: "Anisotropic Filtering".into(),
-            desc_vi: "Lọc dị hướng bề mặt ở góc nhìn nghiêng".into(),
-            desc_en: "Sharpen textures viewed at oblique angles".into(),
+        Item {
+            id: "nv.af",
+            legacy: true,
+            label: "Anisotropic Filtering",
+            desc_vi: "Lọc dị hướng bề mặt ở góc nhìn nghiêng; ép mức sẽ kẹp LOD bias như Control Panel",
+            desc_en: "Sharpen textures viewed at oblique angles; forcing a level clamps LOD bias like Control Panel",
             control: SettingControl::Enum(vec![
                 opt(0, "Application-controlled"),
                 opt(1, "Off"),
@@ -484,33 +508,23 @@ pub fn build_nvidia_3d_descriptors(
                 opt(8, "8x"),
                 opt(16, "16x"),
             ]),
-            value: get("nv.af", SettingValue::EnumId(0)),
-            default_value: SettingValue::EnumId(0),
-            supported: true,
-            lock_reason: None,
+            default: SettingValue::EnumId(0),
         },
-        SettingDescriptor {
-            id: "nv.fxaa".into(),
-            section: legacy_sec.into(),
-            is_legacy: true,
-            label_vi: "Antialiasing - FXAA".into(),
-            label_en: "Antialiasing - FXAA".into(),
-            desc_vi: "Khử răng cưa hậu kỳ nhanh bằng driver".into(),
-            desc_en: "Fast approximate post-process antialiasing".into(),
+        Item {
+            id: "nv.fxaa",
+            legacy: true,
+            label: "Antialiasing - FXAA",
+            desc_vi: "Khử răng cưa hậu kỳ nhanh bằng driver",
+            desc_en: "Fast approximate post-process antialiasing",
             control: SettingControl::Toggle,
-            value: get("nv.fxaa", SettingValue::Bool(false)),
-            default_value: SettingValue::Bool(false),
-            supported: true,
-            lock_reason: None,
+            default: SettingValue::Bool(false),
         },
-        SettingDescriptor {
-            id: "nv.aa_trans".into(),
-            section: legacy_sec.into(),
-            is_legacy: true,
-            label_vi: "Antialiasing - Transparency".into(),
-            label_en: "Antialiasing - Transparency".into(),
-            desc_vi: "Khử răng cưa cho vật thể trong suốt (lá cây, hàng rào)".into(),
-            desc_en: "Antialiasing for alpha-tested transparent textures".into(),
+        Item {
+            id: "nv.aa_trans",
+            legacy: true,
+            label: "Antialiasing - Transparency",
+            desc_vi: "Khử răng cưa cho vật thể trong suốt (lá cây, hàng rào)",
+            desc_en: "Antialiasing for alpha-tested transparent textures",
             control: SettingControl::Enum(vec![
                 opt(0, "Off"),
                 opt(1, "Multisample"),
@@ -518,203 +532,166 @@ pub fn build_nvidia_3d_descriptors(
                 opt(4, "4x (supersample)"),
                 opt(8, "8x (supersample)"),
             ]),
-            value: get("nv.aa_trans", SettingValue::EnumId(0)),
-            default_value: SettingValue::EnumId(0),
-            supported: true,
-            lock_reason: None,
+            default: SettingValue::EnumId(0),
         },
-        SettingDescriptor {
-            id: "nv.bg_max_fps".into(),
-            section: legacy_sec.into(),
-            is_legacy: true,
-            label_vi: "Background Application Max Frame Rate".into(),
-            label_en: "Background Application Max Frame Rate".into(),
-            desc_vi: "Giới hạn FPS khi cửa sổ game/app chạy nền".into(),
-            desc_en: "Cap framerate when application loses focus".into(),
+        Item {
+            id: "nv.bg_max_fps",
+            legacy: true,
+            label: "Background Application Max Frame Rate",
+            desc_vi: "Giới hạn FPS khi cửa sổ game/app chạy nền",
+            desc_en: "Cap framerate when application loses focus",
             control: SettingControl::Enum(vec![
                 opt(0, "Off"),
                 opt(20, "20 FPS"),
                 opt(30, "30 FPS"),
                 opt(60, "60 FPS"),
             ]),
-            value: get("nv.bg_max_fps", SettingValue::EnumId(0)),
-            default_value: SettingValue::EnumId(0),
-            supported: true,
-            lock_reason: None,
+            default: SettingValue::EnumId(30),
         },
-        SettingDescriptor {
-            id: "nv.mfaa".into(),
-            section: legacy_sec.into(),
-            is_legacy: true,
-            label_vi: "Multi-Frame Sampled AA (MFAA)".into(),
-            label_en: "Multi-Frame Sampled AA (MFAA)".into(),
-            desc_vi: "Khử răng cưa đa khung hình tối ưu hiệu năng hơn MSAA".into(),
-            desc_en: "Multi-Frame Sampled Antialiasing".into(),
+        Item {
+            id: "nv.mfaa",
+            legacy: true,
+            label: "Multi-Frame Sampled AA (MFAA)",
+            desc_vi: "Khử răng cưa đa khung hình tối ưu hiệu năng hơn MSAA",
+            desc_en: "Multi-Frame Sampled Antialiasing",
             control: SettingControl::Toggle,
-            value: get("nv.mfaa", SettingValue::Bool(false)),
-            default_value: SettingValue::Bool(false),
-            supported: true,
-            lock_reason: None,
+            default: SettingValue::Bool(false),
         },
-        SettingDescriptor {
-            id: "nv.physx".into(),
-            section: legacy_sec.into(),
-            is_legacy: true,
-            label_vi: "PhysX".into(),
-            label_en: "PhysX".into(),
-            desc_vi: "Chọn bộ xử lý mô phỏng vật lý PhysX (Auto / GPU / CPU)".into(),
-            desc_en: "Processor dedicated to PhysX physics simulation".into(),
-            control: SettingControl::Enum(vec![opt(0, "Auto"), opt(1, gpu_name), opt(2, "CPU")]),
-            value: get("nv.physx", SettingValue::EnumId(0)),
-            default_value: SettingValue::EnumId(0),
-            supported: true,
-            lock_reason: None,
-        },
-        SettingDescriptor {
-            id: "nv.tex_aniso_opt".into(),
-            section: legacy_sec.into(),
-            is_legacy: true,
-            label_vi: "Texture Filtering - Anisotropic Sample Optimization".into(),
-            label_en: "Texture Filtering - Anisotropic Sample Optimization".into(),
-            desc_vi: "Giảm số mẫu lọc dị hướng để tăng nhẹ hiệu năng".into(),
-            desc_en: "Limit anisotropic samples for minor performance gain".into(),
+        Item {
+            id: "nv.tex_aniso_opt",
+            legacy: true,
+            label: "Texture Filtering - Anisotropic Sample Optimization",
+            desc_vi: "Giảm số mẫu lọc dị hướng để tăng nhẹ hiệu năng",
+            desc_en: "Limit anisotropic samples for minor performance gain",
             control: SettingControl::Toggle,
-            value: get("nv.tex_aniso_opt", SettingValue::Bool(false)),
-            default_value: SettingValue::Bool(false),
-            supported: true,
-            lock_reason: None,
+            default: SettingValue::Bool(false),
         },
-        SettingDescriptor {
-            id: "nv.tex_lod_bias".into(),
-            section: legacy_sec.into(),
-            is_legacy: true,
-            label_vi: "Texture Filtering - Negative LOD Bias".into(),
-            label_en: "Texture Filtering - Negative LOD Bias".into(),
-            desc_vi: "Allow để giữ độ nét hoặc Clamp để giảm nhấp nháy texture".into(),
-            desc_en: "Allow sharp LOD bias or Clamp to reduce shimmering".into(),
+        Item {
+            id: "nv.tex_lod_bias",
+            legacy: true,
+            label: "Texture Filtering - Negative LOD Bias",
+            desc_vi: "Allow để giữ độ nét hoặc Clamp để giảm nhấp nháy texture",
+            desc_en: "Allow sharp LOD bias or Clamp to reduce shimmering",
             control: SettingControl::Enum(vec![opt(0, "Allow"), opt(1, "Clamp")]),
-            value: get("nv.tex_lod_bias", SettingValue::EnumId(0)),
-            default_value: SettingValue::EnumId(0),
-            supported: true,
-            lock_reason: None,
+            default: SettingValue::EnumId(0),
         },
-        SettingDescriptor {
-            id: "nv.tex_quality".into(),
-            section: legacy_sec.into(),
-            is_legacy: true,
-            label_vi: "Texture Filtering - Quality".into(),
-            label_en: "Texture Filtering - Quality".into(),
-            desc_vi: "Ưu tiên độ nét texture hay hiệu năng lọc mẫu".into(),
-            desc_en: "Trade-off between texture filtering fidelity and speed".into(),
+        Item {
+            id: "nv.tex_quality",
+            legacy: true,
+            label: "Texture Filtering - Quality",
+            desc_vi: "Ưu tiên độ nét texture hay hiệu năng lọc mẫu",
+            desc_en: "Trade-off between texture filtering fidelity and speed",
             control: SettingControl::Enum(vec![
                 opt(0, "High Quality"),
                 opt(1, "Quality"),
                 opt(2, "Performance"),
                 opt(3, "High Performance"),
             ]),
-            value: get("nv.tex_quality", SettingValue::EnumId(1)),
-            default_value: SettingValue::EnumId(1),
-            supported: true,
-            lock_reason: None,
+            default: SettingValue::EnumId(1),
         },
-        SettingDescriptor {
-            id: "nv.tex_trilinear".into(),
-            section: legacy_sec.into(),
-            is_legacy: true,
-            label_vi: "Texture Filtering - Trilinear Optimization".into(),
-            label_en: "Texture Filtering - Trilinear Optimization".into(),
-            desc_vi: "Tối ưu lọc tuyến tính ba chiều cho texture".into(),
-            desc_en: "Optimize trilinear texture filtering".into(),
+        Item {
+            id: "nv.tex_trilinear",
+            legacy: true,
+            label: "Texture Filtering - Trilinear Optimization",
+            desc_vi: "Tối ưu lọc tuyến tính ba chiều cho texture",
+            desc_en: "Optimize trilinear texture filtering",
             control: SettingControl::Toggle,
-            value: get("nv.tex_trilinear", SettingValue::Bool(true)),
-            default_value: SettingValue::Bool(true),
-            supported: true,
-            lock_reason: None,
+            default: SettingValue::Bool(true),
         },
-        SettingDescriptor {
-            id: "nv.threaded_opt".into(),
-            section: legacy_sec.into(),
-            is_legacy: true,
-            label_vi: "Threaded Optimization".into(),
-            label_en: "Threaded Optimization".into(),
-            desc_vi: "Phân luồng xử lý lệnh đồ họa đa nhân CPU".into(),
-            desc_en: "Multi-threaded CPU command dispatch".into(),
+        Item {
+            id: "nv.threaded_opt",
+            legacy: true,
+            label: "Threaded Optimization",
+            desc_vi: "Phân luồng xử lý lệnh đồ họa đa nhân CPU",
+            desc_en: "Multi-threaded CPU command dispatch",
             control: SettingControl::Enum(vec![opt(0, "Auto"), opt(1, "Off"), opt(2, "On")]),
-            value: get("nv.threaded_opt", SettingValue::EnumId(0)),
-            default_value: SettingValue::EnumId(0),
-            supported: true,
-            lock_reason: None,
+            default: SettingValue::EnumId(0),
         },
     ]);
 
-    list
+    let main_sec = "NVIDIA Driver Settings (DRS · nvdrsdb.bin)";
+    let legacy_sec = "Legacy Settings (NVIDIA DRS)";
+    items
+        .into_iter()
+        .map(|it| SettingDescriptor {
+            id: it.id.into(),
+            section: if it.legacy { legacy_sec } else { main_sec }.into(),
+            is_legacy: it.legacy,
+            label_vi: it.label.into(),
+            label_en: it.label.into(),
+            desc_vi: it.desc_vi.into(),
+            desc_en: it.desc_en.into(),
+            control: it.control,
+            value: cache.get(it.id).cloned().unwrap_or_else(|| it.default.clone()),
+            default_value: it.default,
+            supported: true,
+            lock_reason: None,
+        })
+        .collect()
 }
 
-pub fn build_nvidia_video_descriptors(
-    cache: &BTreeMap<String, SettingValue>,
-    hdr_active: bool,
-) -> Vec<SettingDescriptor> {
-    let get = |id: &str, def: SettingValue| cache.get(id).cloned().unwrap_or(def);
-    let sec = "NVIDIA Video (nvapi64.dll)";
-    vec![
-        SettingDescriptor {
-            id: "nv.video_vsr".into(),
-            section: sec.into(),
-            is_legacy: false,
-            label_vi: "RTX Video Super Resolution".into(),
-            label_en: "RTX Video Super Resolution".into(),
-            desc_vi: "Nâng độ nét video trình duyệt/trình phát bằng Tensor Core".into(),
-            desc_en: "AI video upscaling via Tensor Cores".into(),
-            control: SettingControl::Enum(vec![
-                opt(0, "Off"),
-                opt(1, "Auto"),
-                opt(2, "Quality 1"),
-                opt(3, "Quality 2"),
-                opt(4, "Quality 3"),
-                opt(5, "Quality 4"),
-            ]),
-            value: get("nv.video_vsr", SettingValue::EnumId(1)),
-            default_value: SettingValue::EnumId(0),
-            supported: true,
-            lock_reason: None,
-        },
-        SettingDescriptor {
-            id: "nv.video_hdr".into(),
-            section: sec.into(),
-            is_legacy: false,
-            label_vi: "RTX Video HDR".into(),
-            label_en: "RTX Video HDR".into(),
-            desc_vi: "Chuyển đổi video SDR sang HDR theo thời gian thực".into(),
-            desc_en: "Real-time SDR to HDR video tone mapping".into(),
-            control: SettingControl::Toggle,
-            value: get("nv.video_hdr", SettingValue::Bool(false)),
-            default_value: SettingValue::Bool(false),
-            supported: hdr_active,
-            lock_reason: if hdr_active {
-                None
-            } else {
-                Some(SettingLockReason {
-                    vi: "Cần bật Windows HDR trên màn hình hỗ trợ HDR".into(),
-                    en: "Requires Windows HDR enabled on an HDR display".into(),
-                })
-            },
-        },
-        SettingDescriptor {
-            id: "nv.video_range".into(),
-            section: sec.into(),
-            is_legacy: false,
-            label_vi: "Video Dynamic Range".into(),
-            label_en: "Video Dynamic Range".into(),
-            desc_vi: "Dải động màu cho video phát qua GPU NVIDIA".into(),
-            desc_en: "Dynamic range for hardware video playback".into(),
-            control: SettingControl::Enum(vec![
-                opt(0, "Limited (16-235)"),
-                opt(1, "Full (0-255)"),
-            ]),
-            value: get("nv.video_range", SettingValue::EnumId(1)),
-            default_value: SettingValue::EnumId(1),
-            supported: true,
-            lock_reason: None,
-        },
-    ]
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn round_trip(id: &str, ui: SettingValue, cache: &BTreeMap<String, SettingValue>) -> SettingValue {
+        let writes: BTreeMap<u32, u32> = drs_writes(id, &ui, cache).unwrap().into_iter().collect();
+        drs_read(id, &|k| writes.get(&k).copied()).unwrap()
+    }
+
+    #[test]
+    fn every_listed_setting_round_trips() {
+        let cache = BTreeMap::new();
+        for d in build_nvidia_3d_descriptors(&cache, "NVIDIA GeForce RTX 5070 Laptop GPU") {
+            match &d.control {
+                SettingControl::Toggle => {
+                    for b in [false, true] {
+                        assert_eq!(round_trip(&d.id, SettingValue::Bool(b), &cache), SettingValue::Bool(b), "{}", d.id);
+                    }
+                }
+                SettingControl::Enum(opts) => {
+                    for o in opts {
+                        let v = SettingValue::EnumId(o.id);
+                        assert_eq!(round_trip(&d.id, v.clone(), &cache), v, "{}={}", d.id, o.id);
+                    }
+                }
+                _ => panic!("unexpected control for {}", d.id),
+            }
+        }
+    }
+
+    #[test]
+    fn writes_match_vendor_apps() {
+        let cache = BTreeMap::new();
+        let w = |id, v| drs_writes(id, &SettingValue::EnumId(v), &cache).unwrap();
+        assert_eq!(
+            w("nv.low_latency", 2),
+            vec![(DRS_LOW_LATENCY_CPL_STATE, 2), (DRS_PRERENDER_LIMIT, 1), (DRS_FRL_LOW_LATENCY, 1)]
+        );
+        assert!(w("nv.vsync", 4).contains(&(DRS_VSYNC_TEAR_CONTROL, TEAR_ADAPTIVE)));
+        assert!(w("nv.af", 16).contains(&(DRS_TEX_NEG_LOD_BIAS, 1)));
+        assert!(w("nv.tex_quality", 3).contains(&(DRS_TEX_ANISO_OPT, 1)));
+        let rec = w("nv.dlss_preset", 1);
+        for key in [DRS_DLSS_SR_OVERRIDE, DRS_DLSS_RR_OVERRIDE, DRS_STREAMLINE_OVERRIDE, DRS_DLSS_FG_OVERRIDE] {
+            assert!(rec.contains(&(key, 1)), "{key:#x}");
+        }
+        assert!(rec.contains(&(DRS_DLSS_FG_PRESET, DLSS_FG_PRESET_RECOMMENDED)));
+        assert!(w("nv.dlss_sr", 3).contains(&(DRS_DLSS_SR_RATIO, 0x3A)));
+    }
+
+    #[test]
+    fn features_follow_gpu_generation() {
+        let ids = |name| {
+            build_nvidia_3d_descriptors(&BTreeMap::new(), name)
+                .into_iter()
+                .map(|d| d.id)
+                .collect::<Vec<_>>()
+        };
+        let rtx40 = ids("NVIDIA GeForce RTX 4060 Laptop GPU");
+        assert!(rtx40.contains(&"nv.smooth_motion".into()) && !rtx40.contains(&"nv.dlss_fg".into()));
+        assert!(ids("NVIDIA GeForce RTX 5080").contains(&"nv.dlss_fg".into()));
+        let gtx = ids("NVIDIA GeForce GTX 1650");
+        assert!(!gtx.contains(&"nv.dlss_preset".into()) && !gtx.contains(&"nv.smooth_motion".into()));
+        assert_eq!(rtx_series("NVIDIA GeForce RTX 2080 Ti"), Some(2));
+    }
 }
