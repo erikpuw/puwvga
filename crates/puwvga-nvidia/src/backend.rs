@@ -144,7 +144,8 @@ impl NvidiaBackend {
             _ => None,
         };
 
-        let mut cache = default_nvidia_values(&gpu_name);
+        // Filled from the driver by the first list or apply, which open a DRS session anyway.
+        let cache = default_nvidia_values(&gpu_name);
         let rt = NvRuntime {
             _lib: lib,
             fn_unload,
@@ -163,7 +164,6 @@ impl NvidiaBackend {
             fn_drs_restore_all,
             gpu_handles,
         };
-        Self::sync_cache_from_drs(&rt, &mut cache);
 
         Ok(Self {
             runtime: Mutex::new(rt),
@@ -200,8 +200,9 @@ impl NvidiaBackend {
     }
 
     /// The GPU App Assignment toggle: on while the GPU is not in "CUDA - Excluded GPUs".
-    fn gpu_assign_descriptor(&self, rt: &NvRuntime) -> SettingDescriptor {
-        let excluded = Self::read_drs_setting(rt, DRS_CUDA_EXCLUDED_GPUS)
+    fn gpu_assign_descriptor(&self, drs: Option<&DrsSession>) -> SettingDescriptor {
+        let excluded = drs
+            .and_then(|d| d.get(DRS_CUDA_EXCLUDED_GPUS))
             .map(|s| s.current_string())
             .unwrap_or_default();
         let assigned = excluded.is_empty() || excluded.eq_ignore_ascii_case("none");
@@ -235,151 +236,134 @@ impl NvidiaBackend {
             .then_some(h_disp)
     }
 
-    /// Refreshes every cached setting from the Global (base) profile, so changes made in
-    /// NVIDIA App or Control Panel show up.
-    fn sync_cache_from_drs(rt: &NvRuntime, cache: &mut BTreeMap<String, SettingValue>) {
-        let (Some(create), Some(destroy), Some(load), Some(base_prof), Some(get_fn)) = (
-            rt.fn_drs_create,
-            rt.fn_drs_destroy,
-            rt.fn_drs_load,
-            rt.fn_drs_base_profile,
-            rt.fn_drs_get_setting,
-        ) else {
-            return;
+    /// The 3D list as `drs` holds it, refreshing the cache on the way. Without a session (DRS
+    /// unavailable) the list shows the cached values.
+    fn list_3d_in(&self, drs: Option<&DrsSession>) -> Vec<SettingDescriptor> {
+        let mut list = {
+            let mut cache = self.settings_cache.lock().unwrap();
+            if let Some(drs) = drs {
+                drs.sync_cache(&mut cache);
+            }
+            build_nvidia_3d_descriptors(&cache, &self.gpu_name)
         };
-
-        let mut session: NvDrsSessionHandle = std::ptr::null_mut();
-        if unsafe { create(&mut session) } != NVAPI_OK || session.is_null() {
-            return;
-        }
-        if unsafe { load(session) } == NVAPI_OK {
-            let mut profile: NvDrsProfileHandle = std::ptr::null_mut();
-            if unsafe { base_prof(session, &mut profile) } == NVAPI_OK && !profile.is_null() {
-                let read = |id: u32| {
-                    let mut setting = Box::new(NvDrsSetting::new_dword(id, 0));
-                    (unsafe { get_fn(session, profile, id, setting.as_mut(), &mut 0) } == NVAPI_OK)
-                        .then(|| setting.current_dword())
-                };
-                let keys: Vec<String> = cache.keys().cloned().collect();
-                for key in keys {
-                    if let Some(value) = drs_read(&key, &read) {
-                        cache.insert(key, value);
-                    }
-                }
-            }
-        }
-        unsafe {
-            let _ = destroy(session);
-        }
-    }
-
-    /// Reads one setting from the Global (base) profile; `None` when the key is not set.
-    fn read_drs_setting(rt: &NvRuntime, drs_id: u32) -> Option<Box<NvDrsSetting>> {
-        let (create, destroy, load, base_prof, get_fn) = (
-            rt.fn_drs_create?,
-            rt.fn_drs_destroy?,
-            rt.fn_drs_load?,
-            rt.fn_drs_base_profile?,
-            rt.fn_drs_get_setting?,
-        );
-        let mut session: NvDrsSessionHandle = std::ptr::null_mut();
-        if unsafe { create(&mut session) } != NVAPI_OK || session.is_null() {
-            return None;
-        }
-        let mut profile: NvDrsProfileHandle = std::ptr::null_mut();
-        let mut setting = Box::new(NvDrsSetting::new_dword(drs_id, 0));
-        let value = (unsafe { load(session) } == NVAPI_OK
-            && unsafe { base_prof(session, &mut profile) } == NVAPI_OK
-            && unsafe { get_fn(session, profile, drs_id, setting.as_mut(), &mut 0) } == NVAPI_OK)
-            .then_some(setting);
-        unsafe {
-            let _ = destroy(session);
-        }
-        value
-    }
-
-    /// Writes DWORDs to the Global (base) profile in one session and saves once.
-    fn write_drs_dwords(rt: &NvRuntime, writes: &[(u32, u32)]) -> Result<(), BackendError> {
-        let settings = writes
-            .iter()
-            .map(|&(id, value)| Box::new(NvDrsSetting::new_dword(id, value)))
-            .collect();
-        Self::write_drs_settings(rt, settings)
-    }
-
-    /// Writes settings to the Global (base) profile in one session and saves once.
-    fn write_drs_settings(rt: &NvRuntime, mut settings: Vec<Box<NvDrsSetting>>) -> Result<(), BackendError> {
-        let (Some(create), Some(destroy), Some(load), Some(save), Some(base_prof), Some(set_fn)) = (
-            rt.fn_drs_create,
-            rt.fn_drs_destroy,
-            rt.fn_drs_load,
-            rt.fn_drs_save,
-            rt.fn_drs_base_profile,
-            rt.fn_drs_set_setting,
-        ) else {
-            return Err(BackendError::Unsupported("NVAPI DRS".into()));
-        };
-
-        let mut session: NvDrsSessionHandle = std::ptr::null_mut();
-        let st = unsafe { create(&mut session) };
-        if st != NVAPI_OK || session.is_null() {
-            return Err(BackendError::DriverError {
-                code: st,
-                message: "NvAPI_DRS_CreateSession failed".into(),
-            });
-        }
-
-        let result = (|| {
-            let st_load = unsafe { load(session) };
-            if st_load != NVAPI_OK {
-                return Err(BackendError::DriverError {
-                    code: st_load,
-                    message: "NvAPI_DRS_LoadSettings failed".into(),
-                });
-            }
-            let mut profile: NvDrsProfileHandle = std::ptr::null_mut();
-            let st_prof = unsafe { base_prof(session, &mut profile) };
-            if st_prof != NVAPI_OK {
-                return Err(BackendError::DriverError {
-                    code: st_prof,
-                    message: "NvAPI_DRS_GetBaseProfile failed".into(),
-                });
-            }
-            for setting in settings.iter_mut() {
-                let drs_id = setting.setting_id;
-                let st_set = unsafe { set_fn(session, profile, setting.as_mut(), 0, 0) };
-                if st_set == NVAPI_INVALID_USER_PRIVILEGE {
-                    return Err(BackendError::AccessDenied(format!(
-                        "NVIDIA DRS setting 0x{drs_id:08X}"
-                    )));
-                }
-                if st_set != NVAPI_OK {
-                    return Err(BackendError::DriverError {
-                        code: st_set,
-                        message: format!("NvAPI_DRS_SetSetting(0x{drs_id:08X}) failed"),
-                    });
-                }
-            }
-            let st_save = unsafe { save(session) };
-            if st_save != NVAPI_OK {
-                if st_save == -104 || st_save == NVAPI_INVALID_USER_PRIVILEGE {
-                    return Err(BackendError::AccessDenied("NVIDIA DRS SaveSettings".into()));
-                }
-                return Err(BackendError::DriverError {
-                    code: st_save,
-                    message: "NvAPI_DRS_SaveSettings failed".into(),
-                });
-            }
-            Ok(())
-        })();
-
-        unsafe {
-            let _ = destroy(session);
-        }
-        result
+        // NVIDIA App lists it right after CUDA Memory Fallback.
+        let at = list.iter().position(|d| d.id == "nv.cuda_fallback").map_or(0, |i| i + 1);
+        let mut assign = self.gpu_assign_descriptor(drs);
+        assign.section = list.get(at.saturating_sub(1)).map(|d| d.section.clone()).unwrap_or_default();
+        list.insert(at, assign);
+        list
     }
 }
 
+fn drs_error(code: NvApiStatus, call: &str) -> BackendError {
+    BackendError::DriverError { code, message: format!("{call} failed") }
+}
+
+/// One DRS session with the settings database loaded and the Global (base) profile open.
+/// Loading the database is the slow part (~130 ms), so each operation opens one session and does
+/// all its reads and writes in it. Dropping it closes the session.
+struct DrsSession<'a> {
+    rt: &'a NvRuntime,
+    session: NvDrsSessionHandle,
+    profile: NvDrsProfileHandle,
+}
+
+impl<'a> DrsSession<'a> {
+    fn open(rt: &'a NvRuntime) -> Result<Self, BackendError> {
+        let (Some(create), Some(load), Some(base_prof)) =
+            (rt.fn_drs_create, rt.fn_drs_load, rt.fn_drs_base_profile)
+        else {
+            return Err(BackendError::Unsupported("NVAPI DRS".into()));
+        };
+        let mut session: NvDrsSessionHandle = std::ptr::null_mut();
+        let st = unsafe { create(&mut session) };
+        if st != NVAPI_OK || session.is_null() {
+            return Err(drs_error(st, "NvAPI_DRS_CreateSession"));
+        }
+        let mut drs = Self { rt, session, profile: std::ptr::null_mut() };
+        let st = unsafe { load(session) };
+        if st != NVAPI_OK {
+            return Err(drs_error(st, "NvAPI_DRS_LoadSettings"));
+        }
+        let st = unsafe { base_prof(session, &mut drs.profile) };
+        if st != NVAPI_OK {
+            return Err(drs_error(st, "NvAPI_DRS_GetBaseProfile"));
+        }
+        Ok(drs)
+    }
+
+    /// One Global-profile setting; `None` when the key is not set.
+    fn get(&self, drs_id: u32) -> Option<Box<NvDrsSetting>> {
+        let get_fn = self.rt.fn_drs_get_setting?;
+        let mut setting = Box::new(NvDrsSetting::new_dword(drs_id, 0));
+        (unsafe { get_fn(self.session, self.profile, drs_id, setting.as_mut(), &mut 0) } == NVAPI_OK)
+            .then_some(setting)
+    }
+
+    /// Refreshes every cached setting, so changes made in NVIDIA App or Control Panel show up.
+    fn sync_cache(&self, cache: &mut BTreeMap<String, SettingValue>) {
+        let read = |id: u32| self.get(id).map(|s| s.current_dword());
+        let keys: Vec<String> = cache.keys().cloned().collect();
+        for key in keys {
+            if let Some(value) = drs_read(&key, &read) {
+                cache.insert(key, value);
+            }
+        }
+    }
+
+    /// Sets the settings in this session and saves them to the driver once.
+    fn write(&self, mut settings: Vec<Box<NvDrsSetting>>) -> Result<(), BackendError> {
+        let set_fn = self
+            .rt
+            .fn_drs_set_setting
+            .ok_or_else(|| BackendError::Unsupported("NVAPI DRS".into()))?;
+        for setting in settings.iter_mut() {
+            let drs_id = setting.setting_id;
+            let st = unsafe { set_fn(self.session, self.profile, setting.as_mut(), 0, 0) };
+            if st == NVAPI_INVALID_USER_PRIVILEGE {
+                return Err(BackendError::AccessDenied(format!("NVIDIA DRS setting 0x{drs_id:08X}")));
+            }
+            if st != NVAPI_OK {
+                return Err(drs_error(st, &format!("NvAPI_DRS_SetSetting(0x{drs_id:08X})")));
+            }
+        }
+        self.save()
+    }
+
+    fn save(&self) -> Result<(), BackendError> {
+        let save = self.rt.fn_drs_save.ok_or_else(|| BackendError::Unsupported("NVAPI DRS".into()))?;
+        match unsafe { save(self.session) } {
+            NVAPI_OK => Ok(()),
+            st if st == -104 || st == NVAPI_INVALID_USER_PRIVILEGE => {
+                Err(BackendError::AccessDenied("NVIDIA DRS SaveSettings".into()))
+            }
+            st => Err(drs_error(st, "NvAPI_DRS_SaveSettings")),
+        }
+    }
+
+    /// Restores every profile to driver defaults and saves.
+    fn restore_all(&self) -> Result<(), BackendError> {
+        let restore = self
+            .rt
+            .fn_drs_restore_all
+            .ok_or_else(|| BackendError::Unsupported("NVAPI DRS".into()))?;
+        let st = unsafe { restore(self.session) };
+        if st != NVAPI_OK {
+            return Err(drs_error(st, "NvAPI_DRS_RestoreAllDefaults"));
+        }
+        self.save()
+    }
+}
+
+impl Drop for DrsSession<'_> {
+    fn drop(&mut self) {
+        if let Some(destroy) = self.rt.fn_drs_destroy {
+            unsafe {
+                let _ = destroy(self.session);
+            }
+        }
+    }
+}
 impl GpuBackend for NvidiaBackend {
     fn vendor(&self) -> Vendor {
         Vendor::Nvidia
@@ -503,28 +487,28 @@ impl GpuBackend for NvidiaBackend {
         display: &DisplayOutputInfo,
     ) -> Result<DisplayModeSettings, BackendError> {
         let rt = self.runtime.lock().unwrap();
-        // An absent key means the driver default, VRR_MODE_FULLSCREEN_ONLY (on).
-        let vrr = Self::read_drs_setting(&rt, DRS_VRR_MODE).is_none_or(|s| s.current_dword() != 0);
-        Ok(DisplayModeSettings { vrr_enabled: vrr, ..DisplayModeSettings {
+        let drs = DrsSession::open(&rt).ok();
+        Ok(DisplayModeSettings {
             width: display.width,
             height: display.height,
             refresh_hz: display.refresh_hz,
             scaling: ScalingMode::AspectRatio,
-            vrr_enabled: false,
+            vrr_enabled: vrr_on(drs.as_ref()),
             sharpness: None,
-        } })
+        })
     }
 
     fn set_display(
         &self,
-        adapter: &GpuId,
-        display: &DisplayOutputInfo,
+        _adapter: &GpuId,
+        _display: &DisplayOutputInfo,
         settings: &DisplayModeSettings,
     ) -> Result<(), BackendError> {
-        let current = self.get_display(adapter, display)?;
-        if settings.vrr_enabled != current.vrr_enabled {
-            let rt = self.runtime.lock().unwrap();
-            Self::write_drs_dwords(&rt, &[(DRS_VRR_MODE, u32::from(settings.vrr_enabled))])?;
+        let rt = self.runtime.lock().unwrap();
+        let drs = DrsSession::open(&rt).ok();
+        if settings.vrr_enabled != vrr_on(drs.as_ref()) {
+            let drs = drs.ok_or_else(|| BackendError::Unsupported("NVAPI DRS".into()))?;
+            drs.write(vec![Box::new(NvDrsSetting::new_dword(DRS_VRR_MODE, u32::from(settings.vrr_enabled)))])?;
         }
         Ok(())
     }
@@ -557,15 +541,8 @@ impl GpuBackend for NvidiaBackend {
         _adapter: &GpuId,
     ) -> Result<Vec<SettingDescriptor>, BackendError> {
         let rt = self.runtime.lock().unwrap();
-        let mut cache = self.settings_cache.lock().unwrap();
-        Self::sync_cache_from_drs(&rt, &mut cache);
-        let mut list = build_nvidia_3d_descriptors(&cache, &self.gpu_name);
-        // NVIDIA App lists it right after CUDA Memory Fallback.
-        let at = list.iter().position(|d| d.id == "nv.cuda_fallback").map_or(0, |i| i + 1);
-        let mut assign = self.gpu_assign_descriptor(&rt);
-        assign.section = list.get(at.saturating_sub(1)).map(|d| d.section.clone()).unwrap_or_default();
-        list.insert(at, assign);
-        Ok(list)
+        let drs = DrsSession::open(&rt).ok();
+        Ok(self.list_3d_in(drs.as_ref()))
     }
 
     fn apply_3d_setting(
@@ -573,53 +550,39 @@ impl GpuBackend for NvidiaBackend {
         _adapter: &GpuId,
         setting_id: &str,
         value: &SettingValue,
-    ) -> Result<(), BackendError> {
-        if setting_id == GPU_ASSIGN {
+    ) -> Result<Vec<SettingDescriptor>, BackendError> {
+        let rt = self.runtime.lock().unwrap();
+        let drs = DrsSession::open(&rt)?;
+        let writes = if setting_id == GPU_ASSIGN {
             let (Some(id), SettingValue::Bool(assigned)) = (&self.cuda_gpu_id, value) else {
                 return Err(BackendError::Unsupported(setting_id.into()));
             };
             let excluded = if *assigned { "none" } else { id.as_str() };
-            let rt = self.runtime.lock().unwrap();
-            return Self::write_drs_settings(
-                &rt,
-                vec![Box::new(NvDrsSetting::new_string(DRS_CUDA_EXCLUDED_GPUS, excluded))],
-            );
-        }
-        let writes = drs_writes(setting_id, value, &self.settings_cache.lock().unwrap())
-            .ok_or_else(|| BackendError::Unsupported(setting_id.into()))?;
-        let rt = self.runtime.lock().unwrap();
-        let result = Self::write_drs_dwords(&rt, &writes);
-        // Linked keys (e.g. AF clamping LOD bias) change other settings too.
-        Self::sync_cache_from_drs(&rt, &mut self.settings_cache.lock().unwrap());
-        result
+            vec![Box::new(NvDrsSetting::new_string(DRS_CUDA_EXCLUDED_GPUS, excluded))]
+        } else {
+            // Linked writes (DLSS overrides, AF clamping LOD bias) depend on the current values.
+            let mut cache = self.settings_cache.lock().unwrap();
+            drs.sync_cache(&mut cache);
+            drs_writes(setting_id, value, &cache)
+                .ok_or_else(|| BackendError::Unsupported(setting_id.into()))?
+                .into_iter()
+                .map(|(id, v)| Box::new(NvDrsSetting::new_dword(id, v)))
+                .collect()
+        };
+        drs.write(writes)?;
+        // Read back in the same session: linked keys show without loading the database again.
+        Ok(self.list_3d_in(Some(&drs)))
     }
 
     fn restore_3d_defaults(
         &self,
         _adapter: &GpuId,
-    ) -> Result<(), BackendError> {
+    ) -> Result<Vec<SettingDescriptor>, BackendError> {
         let rt = self.runtime.lock().unwrap();
-        if let (Some(create), Some(destroy), Some(load), Some(restore), Some(save)) = (
-            rt.fn_drs_create,
-            rt.fn_drs_destroy,
-            rt.fn_drs_load,
-            rt.fn_drs_restore_all,
-            rt.fn_drs_save,
-        ) {
-            let mut session: NvDrsSessionHandle = std::ptr::null_mut();
-            if unsafe { create(&mut session) } == NVAPI_OK && !session.is_null() {
-                unsafe {
-                    if load(session) == NVAPI_OK && restore(session) == NVAPI_OK {
-                        let _ = save(session);
-                    }
-                    let _ = destroy(session);
-                }
-            }
-        }
-        let mut cache = default_nvidia_values(&self.gpu_name);
-        Self::sync_cache_from_drs(&rt, &mut cache);
-        *self.settings_cache.lock().unwrap() = cache;
-        Ok(())
+        let drs = DrsSession::open(&rt)?;
+        drs.restore_all()?;
+        *self.settings_cache.lock().unwrap() = default_nvidia_values(&self.gpu_name);
+        Ok(self.list_3d_in(Some(&drs)))
     }
 
     /// NVIDIA's video enhancements (RTX Video Super Resolution / HDR) live in NVIDIA App,
@@ -633,9 +596,14 @@ impl GpuBackend for NvidiaBackend {
         _adapter: &GpuId,
         setting_id: &str,
         _value: &SettingValue,
-    ) -> Result<(), BackendError> {
+    ) -> Result<Vec<SettingDescriptor>, BackendError> {
         Err(BackendError::Unsupported(setting_id.into()))
     }
+}
+
+/// VRR as the driver holds it; an absent key means the default, VRR_MODE_FULLSCREEN_ONLY (on).
+fn vrr_on(drs: Option<&DrsSession>) -> bool {
+    drs.and_then(|d| d.get(DRS_VRR_MODE)).is_none_or(|s| s.current_dword() != 0)
 }
 
 #[cfg(test)]
@@ -672,12 +640,16 @@ mod tests {
         };
         println!("id = {:?}", backend.cuda_gpu_id);
         for on in [false, true] {
-            backend
+            let written = backend
                 .apply_3d_setting(gpu, GPU_ASSIGN, &SettingValue::Bool(on))
                 .unwrap();
             let rt = backend.runtime.lock().unwrap();
-            println!("{on}: {:?}", NvidiaBackend::read_drs_setting(&rt, DRS_CUDA_EXCLUDED_GPUS).map(|s| s.current_string()));
+            let drs = DrsSession::open(&rt).unwrap();
+            println!("{on}: {:?}", drs.get(DRS_CUDA_EXCLUDED_GPUS).map(|s| s.current_string()));
+            drop(drs);
             drop(rt);
+            let returned = written.into_iter().find(|d| d.id == GPU_ASSIGN).unwrap().value;
+            assert_eq!(returned, SettingValue::Bool(on));
             assert_eq!(read(&backend), SettingValue::Bool(on));
         }
     }

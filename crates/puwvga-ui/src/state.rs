@@ -15,8 +15,68 @@ use puwvga_win32::{
 };
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+/// Driver work for the 3D & Video page. An NVIDIA read or write loads the driver's whole settings
+/// database (~130 ms), so these run on a worker thread and the window keeps drawing.
+enum GfxOp {
+    Load,
+    Set3d(String, SettingValue),
+    SetVideo(String, SettingValue),
+    Restore3d,
+}
+
+struct GfxJob {
+    seq: u64,
+    gpu: GpuId,
+    backend: Arc<dyn GpuBackend>,
+    op: GfxOp,
+    toast: bool,
+}
+
+/// The 3D and video lists a job read back; `None` for a list it did not touch.
+type GfxLists = (Option<Vec<SettingDescriptor>>, Option<Vec<SettingDescriptor>>);
+
+struct GfxDone {
+    seq: u64,
+    gpu: GpuId,
+    op: GfxOp,
+    toast: bool,
+    result: Result<GfxLists, BackendError>,
+}
+
+fn run_gfx(job: GfxJob) -> GfxDone {
+    let (b, g) = (&job.backend, &job.gpu);
+    let result = match &job.op {
+        GfxOp::Load => Ok((
+            Some(b.list_3d_settings(g).unwrap_or_default()),
+            Some(b.list_video_settings(g).unwrap_or_default()),
+        )),
+        GfxOp::Set3d(id, v) => b.apply_3d_setting(g, id, v).map(|l| (Some(l), None)),
+        GfxOp::SetVideo(id, v) => b.apply_video_setting(g, id, v).map(|l| (None, Some(l))),
+        GfxOp::Restore3d => b.restore_3d_defaults(g).map(|l| (Some(l), None)),
+    };
+    GfxDone { seq: job.seq, gpu: job.gpu, op: job.op, toast: job.toast, result }
+}
+
+/// Runs jobs in order on one thread; `repaint` wakes the window when a result is ready.
+fn spawn_gfx_worker(repaint: Option<egui::Context>) -> (Sender<GfxJob>, Receiver<GfxDone>) {
+    let (job_tx, job_rx) = channel::<GfxJob>();
+    let (done_tx, done_rx) = channel();
+    std::thread::spawn(move || {
+        for job in job_rx {
+            if done_tx.send(run_gfx(job)).is_err() {
+                break;
+            }
+            if let Some(ctx) = &repaint {
+                ctx.request_repaint();
+            }
+        }
+    });
+    (job_tx, done_rx)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
@@ -74,6 +134,12 @@ pub struct AppState {
     pub settings_video: Vec<SettingDescriptor>,
     pub saved_3d: BTreeMap<String, SettingValue>,
     pub saved_video: BTreeMap<String, SettingValue>,
+    /// GPU the 3D & Video lists were read from.
+    gfx_gpu: Option<GpuId>,
+    gfx_tx: Sender<GfxJob>,
+    gfx_rx: Receiver<GfxDone>,
+    /// Sequence number of the last job sent; only its lists are shown, older ones are stale.
+    gfx_sent: u64,
 
     // Safety & feedback
     pub pending_revert: Option<PendingDisplayRevert>,
@@ -89,6 +155,23 @@ pub struct AppState {
     pub mux_refresh_at: Option<Instant>,
 }
 
+fn done_is_active(gpu: &GpuId, active: Option<&GpuAdapterInfo>) -> bool {
+    active.is_some_and(|g| &g.id == gpu)
+}
+
+fn gfx_ok_message(op: &GfxOp, lang: Language) -> &'static str {
+    let vi = lang == Language::Vi;
+    match op {
+        GfxOp::Load => "",
+        GfxOp::Set3d(..) if vi => "Đã áp dụng & lưu cấu hình 3D",
+        GfxOp::Set3d(..) => "Applied & saved 3D setting",
+        GfxOp::SetVideo(..) if vi => "Đã áp dụng & lưu cấu hình Video",
+        GfxOp::SetVideo(..) => "Applied & saved video setting",
+        GfxOp::Restore3d if vi => "Đã khôi phục mặc định 3D",
+        GfxOp::Restore3d => "3D defaults restored",
+    }
+}
+
 fn mux_mode_from(automatic: bool, mux: u32) -> MuxMode {
     match (automatic, mux) {
         (true, _) => MuxMode::Automatic,
@@ -98,7 +181,8 @@ fn mux_mode_from(automatic: bool, mux: u32) -> MuxMode {
 }
 
 impl AppState {
-    pub fn new() -> Self {
+    /// `repaint` is the window's context, woken when driver work finishes; `None` without a window.
+    pub fn new(repaint: Option<egui::Context>) -> Self {
         let exe_dir = std::env::current_exe()
             .ok()
             .and_then(|p| p.parent().map(|d| d.to_path_buf()))
@@ -112,6 +196,7 @@ impl AppState {
             .any(|f| exe_dir.join(f).is_file());
 
         let loaded = PresetStore::load(&preset_path).unwrap_or_default();
+        let (gfx_tx, gfx_rx) = spawn_gfx_worker(repaint);
 
         let mut state = Self {
             page: Page::Dashboard,
@@ -134,6 +219,10 @@ impl AppState {
             settings_video: Vec::new(),
             saved_3d: loaded.settings_3d,
             saved_video: loaded.settings_video,
+            gfx_gpu: None,
+            gfx_tx,
+            gfx_rx,
+            gfx_sent: 0,
             pending_revert: None,
             toast: None,
             needs_admin_banner: false,
@@ -440,40 +529,88 @@ impl AppState {
         }
     }
 
+    /// Reads the active GPU's 3D and video lists from the driver in the background.
     pub fn reload_active_graphics_settings(&mut self) {
-        self.settings_3d.clear();
-        self.settings_video.clear();
-        let Some(gpu) = self.active_gpu().cloned() else {
+        // Another GPU's lists must not stay on screen while this one loads.
+        if self.gfx_gpu.as_ref() != self.active_gpu().map(|g| &g.id) {
+            self.settings_3d.clear();
+            self.settings_video.clear();
+            self.gfx_gpu = None;
+        }
+        self.queue_gfx(GfxOp::Load, false);
+    }
+
+    pub fn apply_3d_setting(&mut self, id: String, value: SettingValue) {
+        self.queue_gfx(GfxOp::Set3d(id, value), true);
+    }
+
+    pub fn apply_video_setting(&mut self, id: String, value: SettingValue) {
+        self.queue_gfx(GfxOp::SetVideo(id, value), true);
+    }
+
+    pub fn restore_3d_defaults(&mut self) {
+        self.queue_gfx(GfxOp::Restore3d, true);
+    }
+
+    fn queue_gfx(&mut self, op: GfxOp, toast: bool) {
+        let Some(gpu) = self.active_gpu() else {
             return;
         };
-        if let Some(backend) = self.backends.get(&gpu.vendor) {
-            // The driver is the source of truth: values changed in the vendor's own app show up.
-            if let Ok(s3d) = backend.list_3d_settings(&gpu.id) {
-                self.settings_3d = s3d;
-            }
-            if let Ok(svid) = backend.list_video_settings(&gpu.id) {
-                self.settings_video = svid;
+        let Some(backend) = self.backends.get(&gpu.vendor).cloned() else {
+            return;
+        };
+        let gpu = gpu.id.clone();
+        self.gfx_sent += 1;
+        let _ = self.gfx_tx.send(GfxJob { seq: self.gfx_sent, gpu, backend, op, toast });
+    }
+
+    /// Takes finished driver work: shows the lists of the latest job and reports results.
+    pub fn poll_graphics(&mut self) {
+        while let Ok(done) = self.gfx_rx.try_recv() {
+            let active = done_is_active(&done.gpu, self.active_gpu());
+            match done.result {
+                Ok((s3d, svid)) => {
+                    if active && done.seq == self.gfx_sent {
+                        if let Some(list) = s3d {
+                            self.settings_3d = list;
+                        }
+                        if let Some(list) = svid {
+                            self.settings_video = list;
+                        }
+                        self.gfx_gpu = Some(done.gpu);
+                    }
+                    if done.toast {
+                        let msg = gfx_ok_message(&done.op, self.language);
+                        self.set_toast(msg);
+                    }
+                }
+                Err(e) => {
+                    self.handle_backend_result(Err(e), "");
+                    // The page shows what was clicked; show what the driver really holds.
+                    if active {
+                        self.queue_gfx(GfxOp::Load, false);
+                    }
+                }
             }
         }
     }
 
     /// Writes the preset's 3D and video values to the active GPU, for the settings it lists.
     fn push_saved_graphics_settings(&mut self) {
-        let Some(gpu) = self.active_gpu().cloned() else {
-            return;
-        };
-        let Some(backend) = self.backends.get(&gpu.vendor).cloned() else {
-            return;
-        };
+        let supported = |list: &[SettingDescriptor], id: &str| list.iter().any(|d| d.id == id && d.supported);
+        let mut ops = Vec::new();
         for (id, val) in &self.saved_3d {
-            if self.settings_3d.iter().any(|d| &d.id == id && d.supported) {
-                let _ = backend.apply_3d_setting(&gpu.id, id, val);
+            if supported(&self.settings_3d, id) {
+                ops.push(GfxOp::Set3d(id.clone(), val.clone()));
             }
         }
         for (id, val) in &self.saved_video {
-            if self.settings_video.iter().any(|d| &d.id == id && d.supported) {
-                let _ = backend.apply_video_setting(&gpu.id, id, val);
+            if supported(&self.settings_video, id) {
+                ops.push(GfxOp::SetVideo(id.clone(), val.clone()));
             }
+        }
+        for op in ops {
+            self.queue_gfx(op, false);
         }
     }
 

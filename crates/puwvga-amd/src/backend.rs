@@ -346,15 +346,15 @@ impl GpuBackend for AmdBackend {
         _adapter: &GpuId,
         setting_id: &str,
         _value: &SettingValue,
-    ) -> Result<(), BackendError> {
+    ) -> Result<Vec<SettingDescriptor>, BackendError> {
         Err(BackendError::Unsupported(setting_id.into()))
     }
 
     fn restore_3d_defaults(
         &self,
-        _adapter: &GpuId,
-    ) -> Result<(), BackendError> {
-        Ok(())
+        adapter: &GpuId,
+    ) -> Result<Vec<SettingDescriptor>, BackendError> {
+        self.list_3d_settings(adapter)
     }
 
     fn list_video_settings(&self, _adapter: &GpuId) -> Result<Vec<SettingDescriptor>, BackendError> {
@@ -366,7 +366,7 @@ impl GpuBackend for AmdBackend {
         _adapter: &GpuId,
         setting_id: &str,
         _value: &SettingValue,
-    ) -> Result<(), BackendError> {
+    ) -> Result<Vec<SettingDescriptor>, BackendError> {
         Err(BackendError::Unsupported(setting_id.into()))
     }
 }

@@ -527,19 +527,21 @@ impl GpuBackend for IntelBackend {
         adapter: &GpuId,
         setting_id: &str,
         value: &SettingValue,
-    ) -> Result<(), BackendError> {
+    ) -> Result<Vec<SettingDescriptor>, BackendError> {
         let rt = self.runtime.lock().unwrap();
         let (fns, dev) = feature_target(&rt, adapter)?;
-        features::apply(fns, dev, setting_id, value)
+        features::apply(fns, dev, setting_id, value)?;
+        Ok(features::list(fns, dev, false))
     }
 
     fn restore_3d_defaults(
         &self,
         adapter: &GpuId,
-    ) -> Result<(), BackendError> {
+    ) -> Result<Vec<SettingDescriptor>, BackendError> {
         let rt = self.runtime.lock().unwrap();
         let (fns, dev) = feature_target(&rt, adapter)?;
-        features::restore_3d_defaults(fns, dev)
+        features::restore_3d_defaults(fns, dev)?;
+        Ok(features::list(fns, dev, false))
     }
 
     fn list_video_settings(&self, adapter: &GpuId) -> Result<Vec<SettingDescriptor>, BackendError> {
@@ -554,10 +556,11 @@ impl GpuBackend for IntelBackend {
         adapter: &GpuId,
         setting_id: &str,
         value: &SettingValue,
-    ) -> Result<(), BackendError> {
+    ) -> Result<Vec<SettingDescriptor>, BackendError> {
         let rt = self.runtime.lock().unwrap();
         let (fns, dev) = feature_target(&rt, adapter)?;
-        features::apply(fns, dev, setting_id, value)
+        features::apply(fns, dev, setting_id, value)?;
+        Ok(features::list(fns, dev, true))
     }
 }
 

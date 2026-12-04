@@ -8,7 +8,6 @@ use puwvga_core::{
 
 pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
     let lang = state.language;
-    let is_vi = lang == Language::Vi;
 
     let Some(gpu) = state.active_gpu().cloned() else {
         return;
@@ -83,14 +82,10 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui.button(tr(lang, TextKey::ResetDefaults)).clicked() {
-                if let Some(b) = state.backends.get(&gpu.vendor).cloned() {
-                    let res = b.restore_3d_defaults(&gpu.id);
-                    state.saved_3d.clear();
-                    state.saved_video.clear();
-                    state.auto_save_preset();
-                    state.handle_backend_result(res, "Đã khôi phục mặc định 3D");
-                    state.reload_active_graphics_settings();
-                }
+                state.saved_3d.clear();
+                state.saved_video.clear();
+                state.auto_save_preset();
+                state.restore_3d_defaults();
             }
         });
     });
@@ -131,27 +126,13 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
         }
     }
 
+    // The driver writes in the background and sends back the list it now holds, linked settings
+    // (AF clamping LOD bias) included.
     let mut any_saved = false;
-    let changed_3d = !updates_3d.is_empty();
     for (id, val) in updates_3d {
         state.saved_3d.insert(id.clone(), val.clone());
         any_saved = true;
-        if let Some(b) = state.backends.get(&gpu.vendor).cloned() {
-            let res = b.apply_3d_setting(&gpu.id, &id, &val);
-            state.handle_backend_result(
-                res,
-                if is_vi {
-                    "Đã áp dụng & lưu cấu hình 3D"
-                } else {
-                    "Applied & saved 3D setting"
-                },
-            );
-        }
-    }
-
-    // One choice can move linked settings (AF clamps LOD bias), so show what the driver holds now.
-    if changed_3d {
-        state.reload_active_graphics_settings();
+        state.apply_3d_setting(id, val);
     }
 
     // Video section, only when the GPU has driver-backed video controls
@@ -178,25 +159,11 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
             updates_vid.push((item.id.clone(), new_val));
         }
     }
-    let changed_video = !updates_vid.is_empty();
+    // Turning a video feature on fills its levels with driver defaults; the returned list shows them.
     for (id, val) in updates_vid {
         state.saved_video.insert(id.clone(), val.clone());
         any_saved = true;
-        if let Some(b) = state.backends.get(&gpu.vendor).cloned() {
-            let res = b.apply_video_setting(&gpu.id, &id, &val);
-            state.handle_backend_result(
-                res,
-                if is_vi {
-                    "Đã áp dụng & lưu cấu hình Video"
-                } else {
-                    "Applied & saved video setting"
-                },
-            );
-        }
-    }
-    // Turning a video feature on fills its levels with driver defaults, so show what the driver holds.
-    if changed_video {
-        state.reload_active_graphics_settings();
+        state.apply_video_setting(id, val);
     }
     if any_saved {
         state.auto_save_preset();

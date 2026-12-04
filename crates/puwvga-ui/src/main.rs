@@ -25,7 +25,7 @@ impl PuwvgaApp {
         // The window exists (still hidden) at this point: center it before eframe shows it.
         puwvga_win32::center_process_windows();
         configure_fonts(&cc.egui_ctx);
-        let state = AppState::new();
+        let state = AppState::new(Some(cc.egui_ctx.clone()));
         let dark = state.is_dark();
         apply_fluent_visuals(&cc.egui_ctx, Palette::for_mode(dark));
         Self {
@@ -48,10 +48,9 @@ impl eframe::App for PuwvgaApp {
         let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
         if focused && !self.focused {
             self.state.refresh_if_topology_changed();
-            // Settings changed in the vendor's own app while puwvga was in the background.
-            self.state.reload_active_graphics_settings();
         }
         self.focused = focused;
+        self.state.poll_graphics();
         if let Some(at) = self.state.mux_refresh_at {
             if Instant::now() >= at {
                 self.state.mux_refresh_at = None;
@@ -343,7 +342,7 @@ fn main() -> eframe::Result<()> {
     // Headless fast path invoked by Windows Task Scheduler on logon / unlock:
     // loads puwvga.presets.json, re-applies color LUT + IGCL CSC + NVAPI DVC, then exits immediately.
     if std::env::args().any(|a| a == "--apply-only") {
-        let _state = AppState::new();
+        let _state = AppState::new(None);
         std::process::exit(0);
     }
 

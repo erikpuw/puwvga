@@ -69,25 +69,29 @@ pub trait GpuBackend: Send + Sync {
         adapter: &GpuId,
     ) -> Result<Vec<SettingDescriptor>, BackendError>;
 
+    /// Writes one setting and returns the 3D list as the driver now holds it, so linked settings
+    /// show without a second read.
     fn apply_3d_setting(
         &self,
         adapter: &GpuId,
         setting_id: &str,
         value: &SettingValue,
-    ) -> Result<(), BackendError>;
+    ) -> Result<Vec<SettingDescriptor>, BackendError>;
 
+    /// Restores driver defaults and returns the 3D list as the driver now holds it.
     fn restore_3d_defaults(
         &self,
         adapter: &GpuId,
-    ) -> Result<(), BackendError>;
+    ) -> Result<Vec<SettingDescriptor>, BackendError>;
 
     fn list_video_settings(&self, adapter: &GpuId) -> Result<Vec<SettingDescriptor>, BackendError>;
 
+    /// Writes one setting and returns the video list as the driver now holds it.
     fn apply_video_setting(
         &self,
         adapter: &GpuId,
         setting_id: &str,
         value: &SettingValue,
-    ) -> Result<(), BackendError>;
+    ) -> Result<Vec<SettingDescriptor>, BackendError>;
 
 }
