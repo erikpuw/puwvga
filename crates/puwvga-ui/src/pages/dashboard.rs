@@ -198,7 +198,7 @@ fn render_gpu_panel(
                     );
                     ui.add(
                         egui::Label::new(
-                            RichText::new(format!("{} · {}", gpu.driver_api, gpu.driver_version))
+                            RichText::new(&gpu.driver_version)
                                 .size(11.5)
                                 .color(p.text_secondary),
                         )

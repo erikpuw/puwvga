@@ -188,7 +188,6 @@ impl GpuBackend for AmdBackend {
             name: "AMD Radeon Graphics".into(),
             role: GpuRole::Primary,
             driver_version: "ADLX".into(),
-            driver_api: "atiadlxx.dll (ADLX)".into(),
             dedicated_vram_mb: 0,
             pci_vendor_id: 0x1002,
             pci_device_id: 0,

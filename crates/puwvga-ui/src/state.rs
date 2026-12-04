@@ -256,16 +256,11 @@ impl AppState {
                 GpuRole::Integrated
             };
 
-            let (driver_version, driver_api, capabilities) = if let Some(vi) = vendor_info {
-                (vi.driver_version, vi.driver_api, vi.capabilities)
+            let (driver_version, capabilities) = if let Some(vi) = vendor_info {
+                (vi.driver_version, vi.capabilities)
             } else {
                 (
                     "Windows DCH".into(),
-                    match d.vendor {
-                        Vendor::Intel => "DXGI (ControlLib unavailable)".into(),
-                        Vendor::Nvidia => "DXGI (nvapi64 unavailable)".into(),
-                        Vendor::Amd => "DXGI (atiadlxx unavailable)".into(),
-                    },
                     GpuCapabilities {
                         color: true,
                         ..Default::default()
@@ -279,7 +274,6 @@ impl AppState {
                 name: d.name.clone(),
                 role,
                 driver_version,
-                driver_api,
                 dedicated_vram_mb: d.dedicated_vram_mb,
                 pci_vendor_id: d.pci_vendor_id,
                 pci_device_id: d.pci_device_id,

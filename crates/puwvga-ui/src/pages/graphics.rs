@@ -48,12 +48,6 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
                     };
                     state.reload_active_graphics_settings();
                 }
-            } else {
-                ui.label(
-                    RichText::new("IGCL · ctlGetSupported3DCapabilities")
-                        .size(11.5)
-                        .color(p.text_secondary),
-                );
             }
         });
     });
@@ -85,11 +79,6 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
                                         .color(p.text_primary),
                                 );
                             });
-                            ui.label(
-                                RichText::new(&g.driver_api)
-                                    .size(11.5)
-                                    .color(p.text_secondary),
-                            );
                         });
                     })
                     .response

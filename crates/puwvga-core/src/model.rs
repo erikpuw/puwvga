@@ -58,7 +58,6 @@ pub struct GpuAdapterInfo {
     pub name: String,
     pub role: GpuRole,
     pub driver_version: String,
-    pub driver_api: String,
     pub dedicated_vram_mb: u64,
     pub pci_vendor_id: u32,
     pub pci_device_id: u32,

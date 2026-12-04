@@ -291,7 +291,6 @@ impl GpuBackend for IntelBackend {
                     GpuRole::Discrete
                 },
                 driver_version: format_igcl_driver_version(props.driver_version),
-                driver_api: "ControlLib.dll (IGCL)".into(),
                 dedicated_vram_mb: 0,
                 pci_vendor_id: props.pci_vendor_id,
                 pci_device_id: props.pci_device_id,

@@ -424,7 +424,6 @@ impl GpuBackend for NvidiaBackend {
                     GpuRole::Primary
                 },
                 driver_version: driver_version.clone(),
-                driver_api: "nvapi64.dll + DRS".into(),
                 dedicated_vram_mb: 0,
                 pci_vendor_id: 0x10DE,
                 pci_device_id: 0,
