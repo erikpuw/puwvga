@@ -84,8 +84,8 @@ pub struct AppState {
     pub startup_task_enabled: bool,
     /// NVIDIA "Manage Display mode" as persisted by the driver; `None` without NVIDIA hybrid graphics.
     pub mux_mode: Option<MuxMode>,
-    /// NVIDIA App's NvCpl.dll DDS bridge; `None` without NVIDIA App (switching then falls back
-    /// to opening NVIDIA Control Panel).
+    /// Driver NvXDCore DDS bridge (NVDisplay.Container); `None` when it is unavailable
+    /// (switching then falls back to opening NVIDIA Control Panel).
     pub dds: Option<Dds>,
     /// A MUX switch moves the panel between GPUs a moment later; re-scan hardware then.
     pub mux_refresh_at: Option<Instant>,
@@ -199,8 +199,8 @@ impl AppState {
             .or_else(|| read_nvidia_mux_state().map(|(state, automatic)| mux_mode_from(automatic, state)))
     }
 
-    /// Switches NVIDIA Display Mode the way NVIDIA App's Apply does. Returns `false` when NVIDIA
-    /// App's NvCpl.dll is unavailable, so the caller can fall back to NVIDIA Control Panel.
+    /// Switches NVIDIA Display Mode the way NVIDIA Control Panel's Apply does. Returns `false` when
+    /// the driver's NvXDCore is unavailable, so the caller can fall back to NVIDIA Control Panel.
     pub fn set_mux_mode(&mut self, mode: MuxMode) -> bool {
         let Some(dds) = &self.dds else {
             return false;

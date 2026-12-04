@@ -103,9 +103,9 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
             IconKind::List,
             "Display Mode (MUX / Optimus)",
             if is_vi {
-                "Chuyển giữa Auto, Optimus và NVIDIA GPU như NVIDIA App (cần cài NVIDIA App)."
+                "Chuyển giữa Auto, Optimus và NVIDIA GPU trực tiếp qua driver, không cần NVIDIA App."
             } else {
-                "Switch between Auto, Optimus and NVIDIA GPU like NVIDIA App does (requires NVIDIA App)."
+                "Switch between Auto, Optimus and NVIDIA GPU straight through the driver, no NVIDIA App needed."
             },
             None,
             |ui| {
@@ -118,7 +118,7 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
                     });
             },
         );
-        // Switches through NVIDIA App's NvCpl.dll; without NVIDIA App, open NVIDIA Control Panel.
+        // Switches through the driver's NvXDCore; if that is unavailable, open NVIDIA Control Panel.
         if selected != mode && !state.set_mux_mode(selected) {
             state.set_toast(if !puwvga_win32::open_nvidia_control_panel() {
                 if is_vi { "Không mở được NVIDIA Control Panel".to_string() } else { "Could not open NVIDIA Control Panel".to_string() }

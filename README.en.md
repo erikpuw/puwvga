@@ -28,7 +28,7 @@
 | **GPU detection** | Finds every GPU in the machine (single-GPU desktop or iGPU + dGPU laptop) and maps each display to the GPU that drives it. |
 | **Color** | Brightness, contrast and gamma through the Windows gamma ramp, for every vendor. Saturation and hue through the driver: Intel IGCL's HueSat block, NVIDIA Digital Vibrance, AMD `ADL2_Display_Color_Set`. Intel also gets LACE (Dynamic Contrast Enhancement). |
 | **Color follows the panel** | Color settings are stored per panel EDID, not per GPU. After a MUX switch, coming back to the app re-applies them on the new GPU. |
-| **Display Mode (MUX)** | Pick Auto, Optimus or NVIDIA GPU and it switches right away, like NVIDIA App's Apply button. Requires NVIDIA App; without it the app opens NVIDIA Control Panel. |
+| **Display Mode (MUX)** | Pick Auto, Optimus or NVIDIA GPU and it switches right away. The app sends the request straight to the driver's `NVDisplay.Container` service, the same way NVIDIA Control Panel's Apply does, so neither NVIDIA App nor Control Panel is needed. No admin rights required. |
 | **Resolution** | Changes resolution and refresh rate through Windows CCD, with a 15-second auto-revert if you don't confirm. |
 | **Scaling, Sharpness** | Intel: scaling, Retro/Integer Scaling and sharpness through IGCL. NVIDIA and AMD: scaling through Windows CCD. |
 | **G-SYNC** | Turns global G-SYNC on or off through DRS (`VRR_MODE`). |
@@ -73,7 +73,7 @@ puwvga only configures displays and drivers. It does not load `nvml.dll`, read t
 | `puwvga-core` | Data model, `GpuBackend` trait, `SettingDescriptor`, VI/EN strings, preset JSON. |
 | `puwvga-win32` | DXGI, Windows CCD (resolution, scaling, display mapping), gamma ramp, theme, Task Scheduler. |
 | `puwvga-intel` | Loads `ControlLib.dll` (Intel IGCL) at runtime. |
-| `puwvga-nvidia` | Loads `nvapi64.dll`, DRS, and NVIDIA App's `NvCpl.dll` for Display Mode. |
+| `puwvga-nvidia` | Loads `nvapi64.dll` and DRS. Display Mode goes through NvXDCore's `IStateData` COM interface in `NVDisplay.Container`. |
 | `puwvga-amd` | Loads `atiadlxx.dll` (AMD ADL2) at runtime. |
 | `puwvga-ui` | `eframe`/`egui` user interface. |
 | `puwvga-installer` | Installer and uninstaller written in Rust. |

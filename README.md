@@ -28,7 +28,7 @@
 | **Nhận diện GPU** | Tìm mọi GPU trên máy (máy bàn 1 VGA hoặc laptop iGPU + dGPU) và gán từng màn hình cho đúng GPU đang xuất hình. |
 | **Màu sắc** | Brightness, Contrast, Gamma qua Gamma Ramp của Windows, áp cho mọi hãng. Saturation và Hue qua driver: khối HueSat của Intel IGCL, Digital Vibrance của NVIDIA, `ADL2_Display_Color_Set` của AMD. Intel có thêm LACE (Dynamic Contrast Enhancement). |
 | **Màu đi theo màn** | Cấu hình màu lưu theo định danh EDID của tấm nền, không theo GPU. Đổi MUX xong quay lại app thì màu được áp lại lên GPU mới. |
-| **Display Mode (MUX)** | Chọn Auto, Optimus hoặc NVIDIA GPU là chuyển ngay, giống nút Apply của NVIDIA App. Cần cài NVIDIA App; không có thì app mở NVIDIA Control Panel. |
+| **Display Mode (MUX)** | Chọn Auto, Optimus hoặc NVIDIA GPU là chuyển ngay. App gửi lệnh thẳng tới service `NVDisplay.Container` của driver, giống nút Apply trong NVIDIA Control Panel, nên không cần NVIDIA App hay Control Panel. Không cần quyền admin. |
 | **Độ phân giải** | Đổi độ phân giải và tần số quét qua Windows CCD, tự hoàn tác sau 15 giây nếu chưa xác nhận. |
 | **Scaling, Sharpness** | Intel: Scaling, Retro/Integer Scaling và Sharpness qua IGCL. NVIDIA và AMD: Scaling qua Windows CCD. |
 | **G-SYNC** | Bật tắt G-SYNC toàn cục qua DRS (`VRR_MODE`). |
@@ -73,7 +73,7 @@ puwvga chỉ cấu hình hiển thị và driver. App không nạp `nvml.dll`, k
 | `puwvga-core` | Mô hình dữ liệu, trait `GpuBackend`, `SettingDescriptor`, song ngữ VI/EN, Preset JSON. |
 | `puwvga-win32` | DXGI, Windows CCD (độ phân giải, scaling, ánh xạ màn hình), Gamma Ramp, theme, Task Scheduler. |
 | `puwvga-intel` | Nạp động `ControlLib.dll` (Intel IGCL). |
-| `puwvga-nvidia` | Nạp động `nvapi64.dll`, DRS và `NvCpl.dll` của NVIDIA App cho Display Mode. |
+| `puwvga-nvidia` | Nạp động `nvapi64.dll` và DRS. Display Mode đi qua COM `IStateData` của NvXDCore trong `NVDisplay.Container`. |
 | `puwvga-amd` | Nạp động `atiadlxx.dll` (AMD ADL2). |
 | `puwvga-ui` | Giao diện `eframe`/`egui`. |
 | `puwvga-installer` | Trình cài và gỡ cài viết bằng Rust. |

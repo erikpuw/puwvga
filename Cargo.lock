@@ -1608,6 +1608,8 @@ version = "1.0.4"
 dependencies = [
  "libloading",
  "puwvga-core",
+ "windows",
+ "windows-core",
 ]
 
 [[package]]

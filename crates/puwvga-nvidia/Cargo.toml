@@ -7,3 +7,6 @@ license.workspace = true
 [dependencies]
 puwvga-core = { path = "../puwvga-core" }
 libloading.workspace = true
+windows.workspace = true
+# `#[interface]` (re-exported by `windows`) expands to paths in `windows_core`.
+windows-core = "0.58"
