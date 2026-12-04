@@ -1,9 +1,9 @@
 use crate::state::AppState;
 use crate::theme::{vendor_color, Palette};
-use crate::widgets::{section_header, segmented_control, setting_card, spring_toggle, vendor_dot};
+use crate::widgets::{section_header, spring_toggle, vendor_dot};
 use egui::{CornerRadius, Frame, Margin, RichText, Stroke, Ui};
 use puwvga_core::{
-    tr, Language, SettingControl, SettingDescriptor, SettingScope, SettingValue, TextKey, Vendor,
+    tr, Language, SettingControl, SettingDescriptor, SettingValue, TextKey, Vendor,
 };
 
 pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
@@ -14,43 +14,17 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
         return;
     };
 
-    ui.horizontal(|ui| {
-        ui.vertical(|ui| {
-            ui.label(
-                RichText::new(tr(lang, TextKey::GraphicsTitle))
-                    .size(21.0)
-                    .strong()
-                    .color(p.text_primary),
-            );
-            ui.label(
-                RichText::new(tr(lang, TextKey::GraphicsSubtitle))
-                    .size(12.5)
-                    .color(p.text_secondary),
-            );
-        });
-
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if gpu.capabilities.per_app_3d {
-                let mut is_global = matches!(state.gfx_scope, SettingScope::Global);
-                if segmented_control(
-                    ui,
-                    p,
-                    &mut is_global,
-                    &[
-                        (true, tr(lang, TextKey::GlobalScope)),
-                        (false, tr(lang, TextKey::PerAppScope)),
-                    ],
-                ) {
-                    state.gfx_scope = if is_global {
-                        SettingScope::Global
-                    } else {
-                        SettingScope::PerApp(state.per_app_name.clone())
-                    };
-                    state.reload_active_graphics_settings();
-                }
-            }
-        });
-    });
+    ui.label(
+        RichText::new(tr(lang, TextKey::GraphicsTitle))
+            .size(21.0)
+            .strong()
+            .color(p.text_primary),
+    );
+    ui.label(
+        RichText::new(tr(lang, TextKey::GraphicsSubtitle))
+            .size(12.5)
+            .color(p.text_secondary),
+    );
 
     ui.add_space(10.0);
 
@@ -91,30 +65,6 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
         ui.add_space(6.0);
     }
 
-    if gpu.capabilities.per_app_3d && matches!(state.gfx_scope, SettingScope::PerApp(_)) {
-        setting_card(
-            ui,
-            p,
-            if is_vi {
-                "Ứng dụng mục tiêu (.exe)"
-            } else {
-                "Target Application (.exe)"
-            },
-            if is_vi {
-                "Ghi đè profile 3D trực tiếp vào driver (không phụ thuộc whitelist hãng)"
-            } else {
-                "Override 3D profile directly in driver DB (no app whitelist restriction)"
-            },
-            None,
-            |ui| {
-                if ui.text_edit_singleline(&mut state.per_app_name).lost_focus() {
-                    state.gfx_scope = SettingScope::PerApp(state.per_app_name.clone());
-                    state.reload_active_graphics_settings();
-                }
-            },
-        );
-    }
-
     // Header + Restore Defaults button
     let main_section = state
         .settings_3d
@@ -133,7 +83,7 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui.button(tr(lang, TextKey::ResetDefaults)).clicked() {
                 if let Some(b) = state.backends.get(&gpu.vendor).cloned() {
-                    let res = b.restore_3d_defaults(&gpu.id, &state.gfx_scope);
+                    let res = b.restore_3d_defaults(&gpu.id);
                     state.saved_3d.clear();
                     state.saved_video.clear();
                     state.auto_save_preset();
@@ -186,7 +136,7 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
         state.saved_3d.insert(id.clone(), val.clone());
         any_saved = true;
         if let Some(b) = state.backends.get(&gpu.vendor).cloned() {
-            let res = b.apply_3d_setting(&gpu.id, &state.gfx_scope, &id, &val);
+            let res = b.apply_3d_setting(&gpu.id, &id, &val);
             state.handle_backend_result(
                 res,
                 if is_vi {

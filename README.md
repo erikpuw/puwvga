@@ -46,7 +46,6 @@ Những mục dưới đây hiện trong giao diện nhưng chưa ghi xuống dr
 - **VRR trên Intel, FreeSync trên AMD**: chưa có API bật tắt, đang khóa.
 - **AMD**: phần màu viết theo ADL SDK nhưng chưa thử trên máy AMD thật. Thiết lập 3D và Video của AMD đang khóa, chỉ xem.
 - **Mục chỉ có trong NVIDIA App** (BatteryBoost, Image Scaling, DSR, RTX HDR, PhysX, RTX Video) không nằm trong DRS nên puwvga không hiển thị.
-- **Chế độ Per-app của NVIDIA**: vẫn ghi vào profile Global.
 
 ## Ảnh chụp
 

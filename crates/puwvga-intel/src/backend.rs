@@ -3,7 +3,7 @@ use crate::igcl_abi::*;
 use libloading::Library;
 use puwvga_core::{
     BackendError, ColorSettings, DisplayModeSettings, DisplayOutputInfo, GpuAdapterInfo, GpuBackend, GpuCapabilities,
-    GpuId, GpuRole, ScalingMode, SettingDescriptor, SettingScope, SettingValue, SpanningConfig,
+    GpuId, GpuRole, ScalingMode, SettingDescriptor, SettingValue, SpanningConfig,
     SpanningLayout, Vendor,
 };
 use std::collections::BTreeMap;
@@ -305,7 +305,6 @@ impl GpuBackend for IntelBackend {
                     vrr: true,
                     mux: false,
                     spanning: true,
-                    per_app_3d: false,
                     video_processing: true,
                 },
             });
@@ -516,7 +515,6 @@ impl GpuBackend for IntelBackend {
     fn list_3d_settings(
         &self,
         adapter: &GpuId,
-        _scope: &SettingScope,
     ) -> Result<Vec<SettingDescriptor>, BackendError> {
         let rt = self.runtime.lock().unwrap();
         Ok(feature_target(&rt, adapter)
@@ -527,7 +525,6 @@ impl GpuBackend for IntelBackend {
     fn apply_3d_setting(
         &self,
         adapter: &GpuId,
-        _scope: &SettingScope,
         setting_id: &str,
         value: &SettingValue,
     ) -> Result<(), BackendError> {
@@ -539,7 +536,6 @@ impl GpuBackend for IntelBackend {
     fn restore_3d_defaults(
         &self,
         adapter: &GpuId,
-        _scope: &SettingScope,
     ) -> Result<(), BackendError> {
         let rt = self.runtime.lock().unwrap();
         let (fns, dev) = feature_target(&rt, adapter)?;
@@ -618,7 +614,7 @@ mod tests {
                 let adapters = backend.enumerate_adapters().expect("IGCL enumerate");
                 assert!(!adapters.is_empty());
                 let list_3d = backend
-                    .list_3d_settings(&adapters[0].id, &SettingScope::Global)
+                    .list_3d_settings(&adapters[0].id)
                     .unwrap();
                 assert!(list_3d.iter().all(|d| d.supported));
                 let list_video = backend.list_video_settings(&adapters[0].id).unwrap();

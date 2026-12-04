@@ -3,7 +3,6 @@ use libloading::Library;
 use puwvga_core::{
     BackendError, ColorSettings, DisplayModeSettings, DisplayOutputInfo, GpuAdapterInfo, GpuBackend, GpuCapabilities,
     GpuId, GpuRole, ScalingMode, SettingControl, SettingDescriptor, SettingLockReason, SettingOption,
-    SettingScope,
     SettingValue, SpanningConfig, SpanningLayout, Vendor,
 };
 use std::collections::BTreeMap;
@@ -202,7 +201,6 @@ impl GpuBackend for AmdBackend {
                 vrr: true,
                 mux: false,
                 spanning: true,
-                per_app_3d: true,
                 video_processing: true,
             },
         }])
@@ -339,7 +337,6 @@ impl GpuBackend for AmdBackend {
     fn list_3d_settings(
         &self,
         _adapter: &GpuId,
-        _scope: &SettingScope,
     ) -> Result<Vec<SettingDescriptor>, BackendError> {
         Ok(locked(build_amd_3d_descriptors(&default_amd_values())))
     }
@@ -347,7 +344,6 @@ impl GpuBackend for AmdBackend {
     fn apply_3d_setting(
         &self,
         _adapter: &GpuId,
-        _scope: &SettingScope,
         setting_id: &str,
         _value: &SettingValue,
     ) -> Result<(), BackendError> {
@@ -357,7 +353,6 @@ impl GpuBackend for AmdBackend {
     fn restore_3d_defaults(
         &self,
         _adapter: &GpuId,
-        _scope: &SettingScope,
     ) -> Result<(), BackendError> {
         Ok(())
     }

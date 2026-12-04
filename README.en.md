@@ -46,7 +46,6 @@ These show up in the UI but are not written to the driver yet, or have not been 
 - **Intel VRR, AMD FreeSync**: no switch API wired yet, locked.
 - **AMD**: color follows the ADL SDK but has not been tested on AMD hardware. AMD 3D and Video settings are locked and read-only.
 - **NVIDIA App-only items** (BatteryBoost, Image Scaling, DSR, RTX HDR, PhysX, RTX Video) are not in DRS, so puwvga does not show them.
-- **NVIDIA per-app mode**: still writes to the Global profile.
 
 ## Screenshots
 

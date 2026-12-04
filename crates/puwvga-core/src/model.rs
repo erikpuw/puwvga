@@ -46,7 +46,6 @@ pub struct GpuCapabilities {
     pub vrr: bool,
     pub mux: bool,
     pub spanning: bool,
-    pub per_app_3d: bool,
     pub video_processing: bool,
 }
 
@@ -233,12 +232,6 @@ impl SpanningConfig {
             .saturating_add(rows.saturating_sub(1).saturating_mul(self.bezel.vertical_px));
         (total_w, total_h)
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum SettingScope {
-    Global,
-    PerApp(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

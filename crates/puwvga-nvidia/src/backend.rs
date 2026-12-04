@@ -3,12 +3,11 @@ use crate::nvapi_abi::*;
 use libloading::Library;
 use puwvga_core::{
     BackendError, ColorSettings, DisplayModeSettings, DisplayOutputInfo, GpuAdapterInfo, GpuBackend, GpuCapabilities,
-    GpuId, GpuRole, ScalingMode, SettingControl, SettingDescriptor, SettingLockReason, SettingScope,
+    GpuId, GpuRole, ScalingMode, SettingControl, SettingDescriptor, SettingLockReason,
     SettingValue, SpanningConfig, SpanningLayout, Vendor,
 };
 use std::collections::BTreeMap;
 use std::ffi::c_void;
-use std::mem::transmute;
 use std::sync::Mutex;
 
 /// NVIDIA App's "GPU App Assignment", kept in DRS as a string, not through `drs_writes`.
@@ -144,7 +143,6 @@ impl NvidiaBackend {
             [gpu] => unsafe { Self::cuda_gpu_id(qi, *gpu) },
             _ => None,
         };
-        let _ = transmute::<usize, usize>; // keep import clean if needed
 
         let mut cache = default_nvidia_values(&gpu_name);
         let rt = NvRuntime {
@@ -438,7 +436,6 @@ impl GpuBackend for NvidiaBackend {
                     vrr: true,
                     mux: self.is_laptop,
                     spanning: true,
-                    per_app_3d: true,
                     video_processing: true,
                 },
             });
@@ -558,7 +555,6 @@ impl GpuBackend for NvidiaBackend {
     fn list_3d_settings(
         &self,
         _adapter: &GpuId,
-        _scope: &SettingScope,
     ) -> Result<Vec<SettingDescriptor>, BackendError> {
         let rt = self.runtime.lock().unwrap();
         let mut cache = self.settings_cache.lock().unwrap();
@@ -575,7 +571,6 @@ impl GpuBackend for NvidiaBackend {
     fn apply_3d_setting(
         &self,
         _adapter: &GpuId,
-        _scope: &SettingScope,
         setting_id: &str,
         value: &SettingValue,
     ) -> Result<(), BackendError> {
@@ -602,7 +597,6 @@ impl GpuBackend for NvidiaBackend {
     fn restore_3d_defaults(
         &self,
         _adapter: &GpuId,
-        _scope: &SettingScope,
     ) -> Result<(), BackendError> {
         let rt = self.runtime.lock().unwrap();
         if let (Some(create), Some(destroy), Some(load), Some(restore), Some(save)) = (
@@ -655,7 +649,7 @@ mod tests {
                 let adapters = backend.enumerate_adapters().expect("NVAPI enumerate");
                 assert!(!adapters.is_empty());
                 let list_3d = backend
-                    .list_3d_settings(&adapters[0].id, &SettingScope::Global)
+                    .list_3d_settings(&adapters[0].id)
                     .unwrap();
                 assert!(list_3d.len() >= 17);
                 assert!(list_3d.iter().any(|d| d.id == GPU_ASSIGN));
@@ -673,13 +667,13 @@ mod tests {
         let backend = NvidiaBackend::try_load().unwrap();
         let gpu = &backend.enumerate_adapters().unwrap()[0].id;
         let read = |b: &NvidiaBackend| {
-            let list = b.list_3d_settings(gpu, &SettingScope::Global).unwrap();
+            let list = b.list_3d_settings(gpu).unwrap();
             list.into_iter().find(|d| d.id == GPU_ASSIGN).unwrap().value
         };
         println!("id = {:?}", backend.cuda_gpu_id);
         for on in [false, true] {
             backend
-                .apply_3d_setting(gpu, &SettingScope::Global, GPU_ASSIGN, &SettingValue::Bool(on))
+                .apply_3d_setting(gpu, GPU_ASSIGN, &SettingValue::Bool(on))
                 .unwrap();
             let rt = backend.runtime.lock().unwrap();
             println!("{on}: {:?}", NvidiaBackend::read_drs_setting(&rt, DRS_CUDA_EXCLUDED_GPUS).map(|s| s.current_string()));

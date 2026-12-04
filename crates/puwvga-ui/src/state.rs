@@ -2,7 +2,7 @@ use puwvga_amd::AmdBackend;
 use puwvga_core::{
     BackendError, ColorSettings, DisplayModeSettings, DisplayOutputInfo, GpuAdapterInfo,
     GpuBackend, GpuCapabilities, GpuId, GpuRole, Language, MuxMode, PresetBundle, PresetStore,
-    ScalingMode, SettingDescriptor, SettingScope, SettingValue, SpanningConfig, SpanningLayout,
+    ScalingMode, SettingDescriptor, SettingValue, SpanningConfig, SpanningLayout,
     ThemePreference, Vendor,
 };
 use puwvga_intel::IntelBackend;
@@ -69,8 +69,6 @@ pub struct AppState {
     pub spanning_by_gpu: BTreeMap<GpuId, SpanningConfig>,
 
     // Vendor-native 3D & Video descriptors for selected GPU + persistent overrides
-    pub gfx_scope: SettingScope,
-    pub per_app_name: String,
     pub show_legacy_nv: bool,
     pub settings_3d: Vec<SettingDescriptor>,
     pub settings_video: Vec<SettingDescriptor>,
@@ -131,8 +129,6 @@ impl AppState {
             modes_by_device: BTreeMap::new(),
             display_settings_by_id: loaded.display_modes,
             spanning_by_gpu: BTreeMap::new(),
-            gfx_scope: SettingScope::Global,
-            per_app_name: "cs2.exe".into(),
             show_legacy_nv: false,
             settings_3d: Vec::new(),
             settings_video: Vec::new(),
@@ -452,7 +448,7 @@ impl AppState {
         };
         if let Some(backend) = self.backends.get(&gpu.vendor) {
             // The driver is the source of truth: values changed in the vendor's own app show up.
-            if let Ok(s3d) = backend.list_3d_settings(&gpu.id, &self.gfx_scope) {
+            if let Ok(s3d) = backend.list_3d_settings(&gpu.id) {
                 self.settings_3d = s3d;
             }
             if let Ok(svid) = backend.list_video_settings(&gpu.id) {
@@ -471,7 +467,7 @@ impl AppState {
         };
         for (id, val) in &self.saved_3d {
             if self.settings_3d.iter().any(|d| &d.id == id && d.supported) {
-                let _ = backend.apply_3d_setting(&gpu.id, &self.gfx_scope, id, val);
+                let _ = backend.apply_3d_setting(&gpu.id, id, val);
             }
         }
         for (id, val) in &self.saved_video {

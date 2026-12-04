@@ -1,6 +1,6 @@
 use crate::model::{
     ColorSettings, DisplayModeSettings, DisplayOutputInfo, GpuAdapterInfo, GpuId, SettingDescriptor,
-    SettingScope, SettingValue, SpanningConfig, Vendor,
+    SettingValue, SpanningConfig, Vendor,
 };
 use thiserror::Error;
 
@@ -67,13 +67,11 @@ pub trait GpuBackend: Send + Sync {
     fn list_3d_settings(
         &self,
         adapter: &GpuId,
-        scope: &SettingScope,
     ) -> Result<Vec<SettingDescriptor>, BackendError>;
 
     fn apply_3d_setting(
         &self,
         adapter: &GpuId,
-        scope: &SettingScope,
         setting_id: &str,
         value: &SettingValue,
     ) -> Result<(), BackendError>;
@@ -81,7 +79,6 @@ pub trait GpuBackend: Send + Sync {
     fn restore_3d_defaults(
         &self,
         adapter: &GpuId,
-        scope: &SettingScope,
     ) -> Result<(), BackendError>;
 
     fn list_video_settings(&self, adapter: &GpuId) -> Result<Vec<SettingDescriptor>, BackendError>;
