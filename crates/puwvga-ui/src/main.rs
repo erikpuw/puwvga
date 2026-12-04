@@ -22,6 +22,8 @@ struct PuwvgaApp {
 
 impl PuwvgaApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        // The window exists (still hidden) at this point: center it before eframe shows it.
+        puwvga_win32::center_process_windows();
         configure_fonts(&cc.egui_ctx);
         let state = AppState::new();
         let dark = state.is_dark();

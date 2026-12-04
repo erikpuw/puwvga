@@ -1,16 +1,18 @@
 use std::ffi::c_void;
 use std::mem::size_of;
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{BOOL, ERROR_SUCCESS, HWND, LPARAM};
+use windows::Win32::Foundation::{BOOL, ERROR_SUCCESS, HWND, LPARAM, RECT};
 use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED,
 };
+use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::System::Registry::{
     RegGetValueW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD,
 };
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetWindowThreadProcessId, ShowWindow, SW_HIDE, SW_SHOWNORMAL,
+    EnumWindows, GetWindowRect, GetWindowThreadProcessId, SetWindowPos, ShowWindow, SWP_NOACTIVATE, SWP_NOSIZE,
+    SWP_NOZORDER, SW_HIDE, SW_SHOWNORMAL,
 };
 
 fn to_wide_null(s: &str) -> Vec<u16> {
@@ -97,6 +99,35 @@ pub fn hide_process_windows() {
     }
     unsafe {
         let _ = EnumWindows(Some(hide_if_ours), LPARAM(0));
+    }
+}
+
+/// Centers this process's top-level windows in the work area of their monitor (taskbar
+/// excluded), using the real outer frame. eframe's own `centered` ignores the title bar and taskbar.
+pub fn center_process_windows() {
+    unsafe extern "system" fn center_if_ours(hwnd: HWND, _: LPARAM) -> BOOL {
+        let mut pid = 0u32;
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        if pid != std::process::id() {
+            return BOOL::from(true);
+        }
+        let mut rect = RECT::default();
+        let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        unsafe {
+            if GetWindowRect(hwnd, &mut rect).is_ok()
+                && GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut info).as_bool()
+            {
+                let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
+                let work = info.rcWork;
+                let x = work.left + (work.right - work.left - w).max(0) / 2;
+                let y = work.top + (work.bottom - work.top - h).max(0) / 2;
+                let _ = SetWindowPos(hwnd, None, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+        }
+        BOOL::from(true)
+    }
+    unsafe {
+        let _ = EnumWindows(Some(center_if_ours), LPARAM(0));
     }
 }
 
