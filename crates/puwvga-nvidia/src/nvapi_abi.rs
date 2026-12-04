@@ -16,6 +16,10 @@ pub const NVAPI_UNLOAD: u32 = 0xD22B_DD7E;
 pub const NVAPI_SYS_GET_DRIVER_AND_BRANCH_VERSION: u32 = 0x2926_AAAD;
 pub const NVAPI_ENUM_PHYSICAL_GPUS: u32 = 0xE5AC_921F;
 pub const NVAPI_GPU_GET_FULL_NAME: u32 = 0xCEEE_8E9F;
+pub const NVAPI_GPU_GET_PCI_IDENTIFIERS: u32 = 0x2DDF_B66E;
+pub const NVAPI_GPU_GET_ARCH_INFO: u32 = 0xD826_5D24;
+pub const NVAPI_GPU_GET_BUS_ID: u32 = 0x1BE0_B8E5;
+pub const NVAPI_GPU_GET_MEMORY_INFO: u32 = 0x07F9_B368;
 pub const NVAPI_GET_ASSOCIATED_NVIDIA_DISPLAY_HANDLE: u32 = 0x35C2_9134;
 pub const NVAPI_GET_DVC_INFO_EX: u32 = 0x0E45_002D;
 pub const NVAPI_SET_DVC_LEVEL_EX: u32 = 0x4A82_C2B1;
@@ -119,6 +123,9 @@ pub const DRS_STREAMLINE_OVERRIDE: u32 = 0x10E4_1E06;
 pub const DRS_DLSSG_MODE: u32 = 0x1030_8298;
 /// "Override DLSSG multi-frame count": generated frames per rendered frame (1 = 2x ... 3 = 4x)
 pub const DRS_DLSSG_MULTI_FRAME_COUNT: u32 = 0x104D_6667;
+/// "CUDA - Excluded GPUs" (string): NVIDIA App's GPU App Assignment. "none" when every GPU
+/// is assigned, otherwise the identifiers of the unticked GPUs (see `cuda_gpu_identifier`).
+pub const DRS_CUDA_EXCLUDED_GPUS: u32 = 0x1035_4FF8;
 
 pub type FnQueryInterface = unsafe extern "C" fn(u32) -> *const c_void;
 pub type FnInitialize = unsafe extern "C" fn() -> NvApiStatus;
@@ -127,6 +134,26 @@ pub type FnGetDriverVersion = unsafe extern "C" fn(*mut u32, *mut u8) -> NvApiSt
 pub type FnEnumPhysicalGpus =
     unsafe extern "C" fn(*mut NvPhysicalGpuHandle, *mut u32) -> NvApiStatus;
 pub type FnGpuGetFullName = unsafe extern "C" fn(NvPhysicalGpuHandle, *mut u8) -> NvApiStatus;
+/// `NvAPI_GPU_GetPCIIdentifiers(gpu, &deviceId, &subSystemId, &revisionId, &extDeviceId)`
+pub type FnGpuGetPciIdentifiers =
+    unsafe extern "C" fn(NvPhysicalGpuHandle, *mut u32, *mut u32, *mut u32, *mut u32) -> NvApiStatus;
+/// `NvAPI_GPU_GetArchInfo(gpu, NV_GPU_ARCH_INFO_V2*)`: [version, architecture, implementation, revision]
+pub type FnGpuGetArchInfo = unsafe extern "C" fn(NvPhysicalGpuHandle, *mut [u32; 4]) -> NvApiStatus;
+pub type FnGpuGetBusId = unsafe extern "C" fn(NvPhysicalGpuHandle, *mut u32) -> NvApiStatus;
+/// `NvAPI_GPU_GetMemoryInfo(gpu, NV_DISPLAY_DRIVER_MEMORY_INFO_V3*)`: [1] = dedicated memory in KB
+pub type FnGpuGetMemoryInfo = unsafe extern "C" fn(NvPhysicalGpuHandle, *mut [u32; 8]) -> NvApiStatus;
+
+/// The GPU identifier NVIDIA App writes to `DRS_CUDA_EXCLUDED_GPUS`, e.g. for an RTX 4060
+/// Laptop GPU on bus 1: `id,2.0:28E010DE,00000100,GF - (400,7,161,8188) @ (0)`.
+pub fn cuda_gpu_identifier(pci_device_id: u32, bus: u32, arch: [u32; 3], vram_mb: u32) -> String {
+    format!(
+        "id,2.0:{pci_device_id:08X},{:08X},GF - ({},{},{},{vram_mb}) @ (0)",
+        bus << 8,
+        arch[0],
+        arch[1],
+        arch[2]
+    )
+}
 /// `NvAPI_GetAssociatedNvidiaDisplayHandle("\\.\DISPLAYn", &handle)`
 pub type FnGetAssociatedDisplayHandle =
     unsafe extern "C" fn(*const c_char, *mut NvDisplayHandle) -> NvApiStatus;
@@ -219,6 +246,28 @@ impl NvDrsSetting {
         s
     }
 
+    /// A `NVDRS_WSTRING_TYPE` setting; the text is truncated to fit the 2048-char buffer.
+    pub fn new_string(setting_id: u32, value: &str) -> Self {
+        let mut s = Self::new_dword(setting_id, 0);
+        s.setting_type = 3;
+        for (i, unit) in value.encode_utf16().take(NVAPI_UNICODE_STRING_MAX - 1).enumerate() {
+            s.current_value[i * 2..i * 2 + 2].copy_from_slice(&unit.to_le_bytes());
+        }
+        s
+    }
+
+    pub fn current_string(&self) -> String {
+        let units: Vec<u16> = self
+            .current_value
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&c| u16::from_le_bytes(c))
+            .take_while(|&u| u != 0)
+            .collect();
+        String::from_utf16_lossy(&units)
+    }
+
     pub fn current_dword(&self) -> u32 {
         u32::from_le_bytes([
             self.current_value[0],
@@ -248,6 +297,22 @@ mod tests {
         // NVDRS_SETTING_VER1 = MAKE_NVAPI_VERSION(NVDRS_SETTING_V1, 1) = 0x0001_3020
         assert_eq!(std::mem::size_of::<NvDrsSetting>(), 0x3020);
         assert_eq!(NvDrsSetting::new_dword(0, 0).version, 0x0001_3020);
+    }
+
+    #[test]
+    fn drs_setting_string_round_trip() {
+        let s = NvDrsSetting::new_string(DRS_CUDA_EXCLUDED_GPUS, "none");
+        assert_eq!(s.setting_type, 3);
+        assert_eq!(s.current_string(), "none");
+    }
+
+    #[test]
+    fn cuda_gpu_identifier_matches_nvidia_app() {
+        // Written by NVIDIA App for the RTX 4060 Laptop GPU this was tested on.
+        assert_eq!(
+            cuda_gpu_identifier(0x28E0_10DE, 1, [400, 7, 161], 8188),
+            "id,2.0:28E010DE,00000100,GF - (400,7,161,8188) @ (0)"
+        );
     }
 
     #[test]

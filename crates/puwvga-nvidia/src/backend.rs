@@ -3,13 +3,16 @@ use crate::nvapi_abi::*;
 use libloading::Library;
 use puwvga_core::{
     BackendError, ColorSettings, DisplayModeSettings, DisplayOutputInfo, GpuAdapterInfo, GpuBackend, GpuCapabilities,
-    GpuId, GpuRole, ScalingMode, SettingDescriptor, SettingScope, SettingValue,
-    SpanningConfig, SpanningLayout, Vendor,
+    GpuId, GpuRole, ScalingMode, SettingControl, SettingDescriptor, SettingLockReason, SettingScope,
+    SettingValue, SpanningConfig, SpanningLayout, Vendor,
 };
 use std::collections::BTreeMap;
 use std::ffi::c_void;
 use std::mem::transmute;
 use std::sync::Mutex;
+
+/// NVIDIA App's "GPU App Assignment", kept in DRS as a string, not through `drs_writes`.
+const GPU_ASSIGN: &str = "nv.gpu_assign";
 
 struct NvRuntime {
     _lib: Library,
@@ -47,6 +50,9 @@ pub struct NvidiaBackend {
     runtime: Mutex<NvRuntime>,
     gpu_name: String,
     is_laptop: bool,
+    /// Identifier of the only NVIDIA GPU as GPU App Assignment writes it; `None` when there
+    /// are several NVIDIA GPUs (their list format is unverified) or a query failed.
+    cuda_gpu_id: Option<String>,
     settings_cache: Mutex<BTreeMap<String, SettingValue>>,
     color_cache: Mutex<BTreeMap<String, ColorSettings>>,
     spanning_cache: Mutex<SpanningConfig>,
@@ -134,6 +140,10 @@ impl NvidiaBackend {
             }
         }
         let is_laptop = gpu_name.to_ascii_lowercase().contains("laptop");
+        let cuda_gpu_id = match gpu_handles.as_slice() {
+            [gpu] => unsafe { Self::cuda_gpu_id(qi, *gpu) },
+            _ => None,
+        };
         let _ = transmute::<usize, usize>; // keep import clean if needed
 
         let mut cache = default_nvidia_values(&gpu_name);
@@ -161,6 +171,7 @@ impl NvidiaBackend {
             runtime: Mutex::new(rt),
             gpu_name,
             is_laptop,
+            cuda_gpu_id,
             settings_cache: Mutex::new(cache),
             color_cache: Mutex::new(BTreeMap::new()),
             spanning_cache: Mutex::new(SpanningConfig {
@@ -170,6 +181,50 @@ impl NvidiaBackend {
                 bezel: Default::default(),
             }),
         })
+    }
+
+    /// Builds the identifier NVIDIA App's GPU App Assignment writes for `gpu`.
+    unsafe fn cuda_gpu_id(qi: FnQueryInterface, gpu: NvPhysicalGpuHandle) -> Option<String> {
+        let pci: FnGpuGetPciIdentifiers = unsafe { query_fn(qi, NVAPI_GPU_GET_PCI_IDENTIFIERS) }?;
+        let arch_fn: FnGpuGetArchInfo = unsafe { query_fn(qi, NVAPI_GPU_GET_ARCH_INFO) }?;
+        let bus_fn: FnGpuGetBusId = unsafe { query_fn(qi, NVAPI_GPU_GET_BUS_ID) }?;
+        let mem_fn: FnGpuGetMemoryInfo = unsafe { query_fn(qi, NVAPI_GPU_GET_MEMORY_INFO) }?;
+        let (mut device, mut sub, mut rev, mut ext, mut bus) = (0u32, 0u32, 0u32, 0u32, 0u32);
+        let mut arch = [16 | (2 << 16), 0, 0, 0];
+        let mut mem = [32 | (3 << 16), 0, 0, 0, 0, 0, 0, 0];
+        let ok = unsafe {
+            pci(gpu, &mut device, &mut sub, &mut rev, &mut ext) == NVAPI_OK
+                && arch_fn(gpu, &mut arch) == NVAPI_OK
+                && bus_fn(gpu, &mut bus) == NVAPI_OK
+                && mem_fn(gpu, &mut mem) == NVAPI_OK
+        };
+        ok.then(|| cuda_gpu_identifier(device, bus, [arch[1], arch[2], arch[3]], mem[1] / 1024))
+    }
+
+    /// The GPU App Assignment toggle: on while the GPU is not in "CUDA - Excluded GPUs".
+    fn gpu_assign_descriptor(&self, rt: &NvRuntime) -> SettingDescriptor {
+        let excluded = Self::read_drs_setting(rt, DRS_CUDA_EXCLUDED_GPUS)
+            .map(|s| s.current_string())
+            .unwrap_or_default();
+        let assigned = excluded.is_empty() || excluded.eq_ignore_ascii_case("none");
+        let lock_reason = self.cuda_gpu_id.is_none().then(|| SettingLockReason {
+            vi: "Chưa kiểm chứng trên máy có nhiều GPU NVIDIA".into(),
+            en: "Not yet verified on machines with several NVIDIA GPUs".into(),
+        });
+        SettingDescriptor {
+            id: GPU_ASSIGN.into(),
+            section: String::new(),
+            is_legacy: false,
+            label_vi: format!("GPU App Assignment: {}", self.gpu_name),
+            label_en: format!("GPU App Assignment: {}", self.gpu_name),
+            desc_vi: "Cho ứng dụng CUDA và AI chạy trên GPU này".into(),
+            desc_en: "Let CUDA and AI-accelerated apps run on this GPU".into(),
+            control: SettingControl::Toggle,
+            value: SettingValue::Bool(assigned),
+            default_value: SettingValue::Bool(true),
+            supported: lock_reason.is_none(),
+            lock_reason,
+        }
     }
 
     /// Resolves the NVAPI handle for one GDI output (`\\.\DISPLAYn`); `None` when the output
@@ -220,8 +275,8 @@ impl NvidiaBackend {
         }
     }
 
-    /// Reads one DWORD from the Global (base) profile; `None` when the key is not set.
-    fn read_drs_dword(rt: &NvRuntime, drs_id: u32) -> Option<u32> {
+    /// Reads one setting from the Global (base) profile; `None` when the key is not set.
+    fn read_drs_setting(rt: &NvRuntime, drs_id: u32) -> Option<Box<NvDrsSetting>> {
         let (create, destroy, load, base_prof, get_fn) = (
             rt.fn_drs_create?,
             rt.fn_drs_destroy?,
@@ -238,7 +293,7 @@ impl NvidiaBackend {
         let value = (unsafe { load(session) } == NVAPI_OK
             && unsafe { base_prof(session, &mut profile) } == NVAPI_OK
             && unsafe { get_fn(session, profile, drs_id, setting.as_mut(), &mut 0) } == NVAPI_OK)
-            .then(|| setting.current_dword());
+            .then_some(setting);
         unsafe {
             let _ = destroy(session);
         }
@@ -247,6 +302,15 @@ impl NvidiaBackend {
 
     /// Writes DWORDs to the Global (base) profile in one session and saves once.
     fn write_drs_dwords(rt: &NvRuntime, writes: &[(u32, u32)]) -> Result<(), BackendError> {
+        let settings = writes
+            .iter()
+            .map(|&(id, value)| Box::new(NvDrsSetting::new_dword(id, value)))
+            .collect();
+        Self::write_drs_settings(rt, settings)
+    }
+
+    /// Writes settings to the Global (base) profile in one session and saves once.
+    fn write_drs_settings(rt: &NvRuntime, mut settings: Vec<Box<NvDrsSetting>>) -> Result<(), BackendError> {
         let (Some(create), Some(destroy), Some(load), Some(save), Some(base_prof), Some(set_fn)) = (
             rt.fn_drs_create,
             rt.fn_drs_destroy,
@@ -283,8 +347,8 @@ impl NvidiaBackend {
                     message: "NvAPI_DRS_GetBaseProfile failed".into(),
                 });
             }
-            for &(drs_id, dword_val) in writes {
-                let mut setting = Box::new(NvDrsSetting::new_dword(drs_id, dword_val));
+            for setting in settings.iter_mut() {
+                let drs_id = setting.setting_id;
                 let st_set = unsafe { set_fn(session, profile, setting.as_mut(), 0, 0) };
                 if st_set == NVAPI_INVALID_USER_PRIVILEGE {
                     return Err(BackendError::AccessDenied(format!(
@@ -444,7 +508,7 @@ impl GpuBackend for NvidiaBackend {
     ) -> Result<DisplayModeSettings, BackendError> {
         let rt = self.runtime.lock().unwrap();
         // An absent key means the driver default, VRR_MODE_FULLSCREEN_ONLY (on).
-        let vrr = Self::read_drs_dword(&rt, DRS_VRR_MODE).is_none_or(|v| v != 0);
+        let vrr = Self::read_drs_setting(&rt, DRS_VRR_MODE).is_none_or(|s| s.current_dword() != 0);
         Ok(DisplayModeSettings { vrr_enabled: vrr, ..DisplayModeSettings {
             width: display.width,
             height: display.height,
@@ -500,7 +564,13 @@ impl GpuBackend for NvidiaBackend {
         let rt = self.runtime.lock().unwrap();
         let mut cache = self.settings_cache.lock().unwrap();
         Self::sync_cache_from_drs(&rt, &mut cache);
-        Ok(build_nvidia_3d_descriptors(&cache, &self.gpu_name))
+        let mut list = build_nvidia_3d_descriptors(&cache, &self.gpu_name);
+        // NVIDIA App lists it right after CUDA Memory Fallback.
+        let at = list.iter().position(|d| d.id == "nv.cuda_fallback").map_or(0, |i| i + 1);
+        let mut assign = self.gpu_assign_descriptor(&rt);
+        assign.section = list.get(at.saturating_sub(1)).map(|d| d.section.clone()).unwrap_or_default();
+        list.insert(at, assign);
+        Ok(list)
     }
 
     fn apply_3d_setting(
@@ -510,6 +580,17 @@ impl GpuBackend for NvidiaBackend {
         setting_id: &str,
         value: &SettingValue,
     ) -> Result<(), BackendError> {
+        if setting_id == GPU_ASSIGN {
+            let (Some(id), SettingValue::Bool(assigned)) = (&self.cuda_gpu_id, value) else {
+                return Err(BackendError::Unsupported(setting_id.into()));
+            };
+            let excluded = if *assigned { "none" } else { id.as_str() };
+            let rt = self.runtime.lock().unwrap();
+            return Self::write_drs_settings(
+                &rt,
+                vec![Box::new(NvDrsSetting::new_string(DRS_CUDA_EXCLUDED_GPUS, excluded))],
+            );
+        }
         let writes = drs_writes(setting_id, value, &self.settings_cache.lock().unwrap())
             .ok_or_else(|| BackendError::Unsupported(setting_id.into()))?;
         let rt = self.runtime.lock().unwrap();
@@ -578,10 +659,33 @@ mod tests {
                     .list_3d_settings(&adapters[0].id, &SettingScope::Global)
                     .unwrap();
                 assert!(list_3d.len() >= 17);
+                assert!(list_3d.iter().any(|d| d.id == GPU_ASSIGN));
                 assert!(backend.list_video_settings(&adapters[0].id).unwrap().is_empty());
             }
             Err(BackendError::DllNotFound(_)) => {}
             Err(e) => panic!("Unexpected NVIDIA NVAPI error: {e}"),
+        }
+    }
+
+    /// Unticks and reticks GPU App Assignment on the live driver (leaves it assigned).
+    #[test]
+    #[ignore]
+    fn gpu_assign_round_trips_live() {
+        let backend = NvidiaBackend::try_load().unwrap();
+        let gpu = &backend.enumerate_adapters().unwrap()[0].id;
+        let read = |b: &NvidiaBackend| {
+            let list = b.list_3d_settings(gpu, &SettingScope::Global).unwrap();
+            list.into_iter().find(|d| d.id == GPU_ASSIGN).unwrap().value
+        };
+        println!("id = {:?}", backend.cuda_gpu_id);
+        for on in [false, true] {
+            backend
+                .apply_3d_setting(gpu, &SettingScope::Global, GPU_ASSIGN, &SettingValue::Bool(on))
+                .unwrap();
+            let rt = backend.runtime.lock().unwrap();
+            println!("{on}: {:?}", NvidiaBackend::read_drs_setting(&rt, DRS_CUDA_EXCLUDED_GPUS).map(|s| s.current_string()));
+            drop(rt);
+            assert_eq!(read(&backend), SettingValue::Bool(on));
         }
     }
 }
