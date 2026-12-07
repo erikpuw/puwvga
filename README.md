@@ -33,6 +33,7 @@
 | **Scaling, Sharpness** | Intel: Scaling, Retro/Integer Scaling và Sharpness qua IGCL. NVIDIA và AMD: Scaling qua Windows CCD. |
 | **G-SYNC** | Bật tắt G-SYNC toàn cục qua DRS (`VRR_MODE`). |
 | **Thiết lập 3D NVIDIA** | Ghi thẳng vào DRS, cùng các key và giá trị mà NVIDIA App và Control Panel ghi: DLSS Override (model preset, Super Resolution, Frame Generation trên RTX 50), Smooth Motion, Low Latency (Off/On/Ultra), CUDA Sysmem Fallback, GPU App Assignment, Max FPS, OpenGL GDI, Power management, RTX Dynamic Vibrance, Shader Cache, VSync (cả Adaptive), Vulkan/OpenGL Present, Anisotropic, FXAA, Transparency AA, MFAA, Background FPS, Texture filtering, Threaded Optimization. Các mục bị driver giấu khỏi cặp hàm DRS công khai được đọc ghi qua cặp `GetSetting`/`SetSetting` mà NVIDIA Profile Inspector dùng, không cần NVIDIA App hay quyền admin. Đổi trong NVIDIA App hay Control Panel thì bấm **Làm mới** ở trang Tổng quan, hoặc mở lại puwvga, để thấy giá trị mới. Mọi lần đọc ghi driver chạy ở luồng nền nên giao diện không bị khựng. |
+| **Video NVIDIA** | Các mục ở hai trang Video của NVIDIA Control Panel: màu video (độ sáng, tương phản, tông màu, độ bão hòa, dải động Full/Limited, chọn giữa màu của NVIDIA hay của trình phát), làm nét cạnh, giảm nhiễu, inverse telecine và RTX Video Super Resolution (tắt, tự động, mức 1–4). Driver giữ các mục này trong registry HKLM chứ không trong DRS, nên muốn đổi thì phải chạy puwvga bằng quyền admin; đọc thì không cần. Khi màn hình laptop đang chạy bằng iGPU (Optimus) thì chỉ còn Super Resolution, giống NVCP. |
 | **Thiết lập 3D và Video Intel** | Qua IGCL `ctlGetSet3DFeature` và `ctlGetSetVideoProcessingFeature`, chỉ hiện mục driver báo hỗ trợ, với miền giá trị lấy từ driver: Adaptive Tessellation, Sharpening Filter; Video: Sharpness, Noise Reduction, Adaptive Contrast Enhancement, Skin Tone, Color Correction. |
 | **Tự áp màu** | Tác vụ Task Scheduler `puwvga_ApplyColor` chạy `puwvga.exe --apply-only` khi đăng nhập hoặc mở khóa máy, áp màu xong thoát ngay. |
 | **Song ngữ, sáng tối** | Tiếng Việt / English đổi ngay trong Cài đặt. Giao diện sáng tối theo Windows 11. |
@@ -45,7 +46,7 @@ Những mục dưới đây hiện trong giao diện nhưng chưa ghi xuống dr
 - **Ghép màn hình** (NVIDIA Mosaic, Intel Combined Display, AMD Eyefinity): mới có phần xem trước bố cục. Lệnh ghép qua driver đang khóa vì chưa thử trên máy nhiều màn hình.
 - **VRR trên Intel, FreeSync trên AMD**: chưa có API bật tắt, đang khóa.
 - **AMD**: phần màu viết theo ADL SDK nhưng chưa thử trên máy AMD thật. Thiết lập 3D và Video của AMD đang khóa, chỉ xem.
-- **Mục chỉ có trong NVIDIA App** (BatteryBoost, Image Scaling, DSR, RTX HDR, PhysX, RTX Video) không nằm trong DRS nên puwvga không hiển thị.
+- **Mục chỉ có trong NVIDIA App** (BatteryBoost, Image Scaling, DSR, RTX HDR, PhysX) không nằm trong DRS nên puwvga không hiển thị.
 
 ## Ảnh chụp
 

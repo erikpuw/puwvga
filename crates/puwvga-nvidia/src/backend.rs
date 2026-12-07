@@ -1,5 +1,6 @@
 use crate::drs::{build_nvidia_3d_descriptors, default_nvidia_values, drs_read, drs_writes};
 use crate::nvapi_abi::*;
+use crate::video::{self, VideoRegistry};
 use libloading::Library;
 use puwvga_core::{
     BackendError, ColorSettings, DisplayModeSettings, DisplayOutputInfo, GpuAdapterInfo, GpuBackend, GpuCapabilities,
@@ -19,6 +20,7 @@ struct NvRuntime {
     fn_get_driver_ver: Option<FnGetDriverVersion>,
     fn_gpu_full_name: Option<FnGpuGetFullName>,
     fn_assoc_display: Option<FnGetAssociatedDisplayHandle>,
+    fn_display_output_id: Option<FnGetAssociatedDisplayOutputId>,
     fn_get_dvc: Option<FnGetDvcInfoEx>,
     fn_set_dvc: Option<FnSetDvcLevelEx>,
     fn_drs_create: Option<FnDrsCreateSession>,
@@ -52,6 +54,8 @@ pub struct NvidiaBackend {
     /// Identifier of the only NVIDIA GPU as GPU App Assignment writes it; `None` when there
     /// are several NVIDIA GPUs (their list format is unverified) or a query failed.
     cuda_gpu_id: Option<String>,
+    /// NVCP's video settings; `None` with several NVIDIA GPUs (nvlddmkm names one VideoID).
+    video: Option<VideoRegistry>,
     settings_cache: Mutex<BTreeMap<String, SettingValue>>,
     color_cache: Mutex<BTreeMap<String, ColorSettings>>,
     spanning_cache: Mutex<SpanningConfig>,
@@ -98,6 +102,8 @@ impl NvidiaBackend {
             unsafe { query_fn(qi, NVAPI_GPU_GET_FULL_NAME) };
         let fn_assoc_display: Option<FnGetAssociatedDisplayHandle> =
             unsafe { query_fn(qi, NVAPI_GET_ASSOCIATED_NVIDIA_DISPLAY_HANDLE) };
+        let fn_display_output_id: Option<FnGetAssociatedDisplayOutputId> =
+            unsafe { query_fn(qi, NVAPI_GET_ASSOCIATED_DISPLAY_OUTPUT_ID) };
         let fn_get_dvc: Option<FnGetDvcInfoEx> = unsafe { query_fn(qi, NVAPI_GET_DVC_INFO_EX) };
         let fn_set_dvc: Option<FnSetDvcLevelEx> = unsafe { query_fn(qi, NVAPI_SET_DVC_LEVEL_EX) };
 
@@ -143,6 +149,7 @@ impl NvidiaBackend {
             [gpu] => unsafe { Self::cuda_gpu_id(qi, *gpu) },
             _ => None,
         };
+        let video = (gpu_handles.len() == 1).then(VideoRegistry::locate).flatten();
 
         // Filled from the driver by the first list or apply, which open a DRS session anyway.
         let cache = default_nvidia_values(&gpu_name);
@@ -152,6 +159,7 @@ impl NvidiaBackend {
             fn_get_driver_ver,
             fn_gpu_full_name,
             fn_assoc_display,
+            fn_display_output_id,
             fn_get_dvc,
             fn_set_dvc,
             fn_drs_create,
@@ -170,6 +178,7 @@ impl NvidiaBackend {
             gpu_name,
             is_laptop,
             cuda_gpu_id,
+            video,
             settings_cache: Mutex::new(cache),
             color_cache: Mutex::new(BTreeMap::new()),
             spanning_cache: Mutex::new(SpanningConfig {
@@ -234,6 +243,32 @@ impl NvidiaBackend {
         let mut h_disp: NvDisplayHandle = std::ptr::null_mut();
         (unsafe { assoc(name.as_ptr(), &mut h_disp) } == NVAPI_OK && !h_disp.is_null())
             .then_some(h_disp)
+    }
+
+    /// NVCP's `DFP<n>` index of every display the NVIDIA GPU drives. The output ID has one bit
+    /// set; NVCP's index is that bit minus 8 (measured: panel output `0x2000` is `DFP5`).
+    fn video_dfps(rt: &NvRuntime) -> Vec<u32> {
+        let Some(output_id) = rt.fn_display_output_id else {
+            return Vec::new();
+        };
+        let mut dfps: Vec<u32> = (1..=16)
+            .filter_map(|n| Self::display_handle(rt, &format!(r"\\.\DISPLAY{n}")))
+            .filter_map(|h| {
+                let mut id = 0u32;
+                (unsafe { output_id(h, &mut id) } == NVAPI_OK && id.count_ones() == 1)
+                    .then(|| id.trailing_zeros())
+                    .filter(|&bit| bit >= 8)
+                    .map(|bit| bit - 8)
+            })
+            .collect();
+        dfps.sort_unstable();
+        dfps.dedup();
+        dfps
+    }
+
+    /// The video list as the registry holds it, read for the first NVIDIA-driven display.
+    fn list_video_in(&self, reg: &VideoRegistry, dfps: &[u32]) -> Vec<SettingDescriptor> {
+        video::list(&|name| reg.read(name), dfps.first().copied())
     }
 
     /// The 3D list as `drs` holds it, refreshing the cache on the way. Without a session (DRS
@@ -585,19 +620,28 @@ impl GpuBackend for NvidiaBackend {
         Ok(self.list_3d_in(Some(&drs)))
     }
 
-    /// NVIDIA's video enhancements (RTX Video Super Resolution / HDR) live in NVIDIA App,
-    /// not in DRS, so there is nothing driver-backed to list.
+    /// NVCP's video color and image settings, kept in the registry (see `video`).
     fn list_video_settings(&self, _adapter: &GpuId) -> Result<Vec<SettingDescriptor>, BackendError> {
-        Ok(Vec::new())
+        let Some(reg) = &self.video else {
+            return Ok(Vec::new());
+        };
+        let dfps = Self::video_dfps(&self.runtime.lock().unwrap());
+        Ok(self.list_video_in(reg, &dfps))
     }
 
+    /// Per-display values go to every display the NVIDIA GPU drives.
     fn apply_video_setting(
         &self,
         _adapter: &GpuId,
         setting_id: &str,
-        _value: &SettingValue,
+        value: &SettingValue,
     ) -> Result<Vec<SettingDescriptor>, BackendError> {
-        Err(BackendError::Unsupported(setting_id.into()))
+        let reg = self.video.as_ref().ok_or_else(|| BackendError::Unsupported(setting_id.into()))?;
+        let dfps = Self::video_dfps(&self.runtime.lock().unwrap());
+        let values = video::writes(setting_id, value, &dfps, &|name| reg.read(name))
+            .ok_or_else(|| BackendError::Unsupported(setting_id.into()))?;
+        reg.write(&values)?;
+        Ok(self.list_video_in(reg, &dfps))
     }
 }
 
@@ -621,7 +665,10 @@ mod tests {
                     .unwrap();
                 assert!(list_3d.len() >= 17);
                 assert!(list_3d.iter().any(|d| d.id == GPU_ASSIGN));
-                assert!(backend.list_video_settings(&adapters[0].id).unwrap().is_empty());
+                let video = backend.list_video_settings(&adapters[0].id).unwrap();
+                if backend.video.is_some() {
+                    assert!(video.iter().any(|d| d.id == video::ID_SUPER_RESOLUTION));
+                }
             }
             Err(BackendError::DllNotFound(_)) => {}
             Err(e) => panic!("Unexpected NVIDIA NVAPI error: {e}"),
