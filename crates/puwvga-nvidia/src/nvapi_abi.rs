@@ -21,7 +21,6 @@ pub const NVAPI_GPU_GET_ARCH_INFO: u32 = 0xD826_5D24;
 pub const NVAPI_GPU_GET_BUS_ID: u32 = 0x1BE0_B8E5;
 pub const NVAPI_GPU_GET_MEMORY_INFO: u32 = 0x07F9_B368;
 pub const NVAPI_GET_ASSOCIATED_NVIDIA_DISPLAY_HANDLE: u32 = 0x35C2_9134;
-pub const NVAPI_GET_ASSOCIATED_DISPLAY_OUTPUT_ID: u32 = 0xD995_937E;
 pub const NVAPI_GET_DVC_INFO_EX: u32 = 0x0E45_002D;
 pub const NVAPI_SET_DVC_LEVEL_EX: u32 = 0x4A82_C2B1;
 pub const NVAPI_GET_HUE_INFO: u32 = 0x95B6_4341;
@@ -158,9 +157,6 @@ pub fn cuda_gpu_identifier(pci_device_id: u32, bus: u32, arch: [u32; 3], vram_mb
 /// `NvAPI_GetAssociatedNvidiaDisplayHandle("\\.\DISPLAYn", &handle)`
 pub type FnGetAssociatedDisplayHandle =
     unsafe extern "C" fn(*const c_char, *mut NvDisplayHandle) -> NvApiStatus;
-/// `NvAPI_GetAssociatedDisplayOutputId(handle, &output_id)`: one bit set, the output's mask.
-pub type FnGetAssociatedDisplayOutputId =
-    unsafe extern "C" fn(NvDisplayHandle, *mut u32) -> NvApiStatus;
 
 pub type FnDrsCreateSession = unsafe extern "C" fn(*mut NvDrsSessionHandle) -> NvApiStatus;
 pub type FnDrsDestroySession = unsafe extern "C" fn(NvDrsSessionHandle) -> NvApiStatus;
