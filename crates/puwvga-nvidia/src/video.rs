@@ -8,7 +8,7 @@
 //! broker reports.
 
 use crate::nvxd::{Entry, StateData, FLAG_CURRENT};
-use puwvga_core::{BackendError, SettingControl, SettingDescriptor, SettingOption, SettingValue};
+use puwvga_core::{BackendError, SettingControl, SettingDescriptor, SettingLockReason, SettingOption, SettingValue};
 use windows::core::GUID;
 
 const SECTION: &str = "NVIDIA Video";
@@ -126,6 +126,19 @@ fn descriptor(
     }
 }
 
+/// Locks the values that only apply while the switch `vi` / `en` is on, as NVCP greys them out.
+fn lock_unless(on: bool, items: &mut [SettingDescriptor], vi: &str, en: &str) {
+    if on {
+        return;
+    }
+    for d in items {
+        d.lock_reason = Some(SettingLockReason {
+            vi: format!("Bật \"{vi}\" để chỉnh"),
+            en: format!("Turn on \"{en}\" to adjust"),
+        });
+    }
+}
+
 /// Current value of `key` in `op` as the broker holds it.
 pub type Read<'a> = &'a dyn Fn(GUID, u32) -> Option<Vec<u8>>;
 
@@ -141,6 +154,7 @@ pub fn list(read: Read) -> Vec<SettingDescriptor> {
     let level = |op, default| read_u32(read, op, KEY_LEVEL).unwrap_or(default);
 
     if let Some(color_mode) = mode(OP_BRIGHTNESS) {
+        let first = out.len() + 1;
         let note_vi = "Có tác dụng khi bật \"Dùng màu của NVIDIA\"";
         let note_en = "Applies while \"Use NVIDIA color\" is on";
         out.push(descriptor(
@@ -184,6 +198,8 @@ pub fn list(read: Read) -> Vec<SettingDescriptor> {
             SettingValue::EnumId(u32::from(limited)),
             SettingValue::EnumId(1),
         ));
+        let (vi, en) = ("Dùng màu của NVIDIA cho video", "Use NVIDIA color for video");
+        lock_unless(color_mode == MODE_NVIDIA, &mut out[first..], vi, en);
     }
 
     for (op, toggle, id, vi, en) in [
@@ -191,10 +207,11 @@ pub fn list(read: Read) -> Vec<SettingDescriptor> {
         (OP_NOISE, ID_NOISE_NVIDIA, ID_NOISE, "Giảm nhiễu", "Noise reduction"),
     ] {
         let Some(m) = mode(op) else { continue };
+        let (toggle_vi, toggle_en) = (format!("{vi}: dùng mức của NVIDIA"), format!("{en}: use the NVIDIA setting"));
         out.push(descriptor(
             toggle,
-            &format!("{vi}: dùng mức của NVIDIA"),
-            &format!("{en}: use the NVIDIA setting"),
+            &toggle_vi,
+            &toggle_en,
             "Tắt: theo trình phát video",
             "Off: follow the video player",
             SettingControl::Toggle,
@@ -211,6 +228,8 @@ pub fn list(read: Read) -> Vec<SettingDescriptor> {
             SettingValue::Float(level(op, 0).min(100) as f32),
             SettingValue::Float(0.0),
         ));
+        let last = out.len() - 1;
+        lock_unless(m == MODE_NVIDIA, &mut out[last..], &toggle_vi, &toggle_en);
     }
 
     if let Some(cadence) = read_u32(read, OP_CADENCE, KEY_CADENCE) {
@@ -389,6 +408,12 @@ mod tests {
         assert_eq!(get(ID_NOISE), SettingValue::Float(20.0));
         assert_eq!(get(ID_INVERSE_TELECINE), SettingValue::Bool(false));
         assert_eq!(get(ID_SUPER_RESOLUTION), SettingValue::EnumId(4));
+
+        let locked = |id: &str| list.iter().find(|d| d.id == id).unwrap().lock_reason.is_some();
+        for id in [ID_COLOR_NVIDIA, ID_BRIGHTNESS, ID_DYNAMIC_RANGE, ID_EDGE_NVIDIA, ID_EDGE, ID_NOISE_NVIDIA] {
+            assert!(!locked(id), "{id}");
+        }
+        assert!(locked(ID_NOISE));
     }
 
     /// The broker's own defaults (its "Restore Defaults" values) read as the defaults.
@@ -408,6 +433,9 @@ mod tests {
         ]);
         let list = listed(&s);
         assert_eq!(list.len(), 12);
+        // Everything a switch covers stays locked while the video player decides.
+        let locked: Vec<&str> = list.iter().filter(|d| d.lock_reason.is_some()).map(|d| d.id.as_str()).collect();
+        assert_eq!(locked, [ID_BRIGHTNESS, ID_CONTRAST, ID_HUE, ID_SATURATION, ID_DYNAMIC_RANGE, ID_EDGE, ID_NOISE]);
         for d in list {
             assert_eq!(d.value, d.default_value, "{}", d.id);
         }
