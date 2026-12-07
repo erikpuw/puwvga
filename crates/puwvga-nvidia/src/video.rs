@@ -1,14 +1,16 @@
 //! NVIDIA Control Panel's "Adjust video color settings" and "Adjust video image settings".
 //!
 //! These are not in DRS. NVCP reads and writes them through NvXDCore's settings broker (see
-//! `nvxd`), one operation per control; the service stores them, so no elevation is needed. In
-//! each operation key `KEY_MODE` says whether the page uses the NVIDIA setting (`MODE_NVIDIA`) or
-//! the video player's (`MODE_PLAYER`), and `KEY_LEVEL` holds a slider. The operation ids, keys and
-//! encodings were measured with Frida against NVCP (driver r620); the defaults are the ones the
-//! broker reports.
+//! `nvxd`), one operation per control; the service stores them, so no elevation is needed. The
+//! operations hang off a display's video object, one link key each (`Op`); their ids change on
+//! every boot, so they are looked up on every call, as NVCP does. In each operation `KEY_MODE`
+//! says whether the page uses the NVIDIA setting (`MODE_NVIDIA`) or the video player's
+//! (`MODE_PLAYER`), and `KEY_LEVEL` holds a slider. Keys and encodings were measured with Frida
+//! against NVCP (driver r620); the defaults are the ones the broker reports.
 
-use crate::nvxd::{Entry, StateData, FLAG_CURRENT};
+use crate::nvxd::{Entry, StateData, BLOB_BOOL, BLOB_U32, FLAG_CURRENT};
 use puwvga_core::{BackendError, SettingControl, SettingDescriptor, SettingLockReason, SettingOption, SettingValue};
+use std::collections::BTreeMap;
 use windows::core::GUID;
 
 const SECTION: &str = "NVIDIA Video";
@@ -22,28 +24,55 @@ const MODE_PLAYER: u32 = 0;
 const MODE_NVIDIA: u32 = 2;
 const CADENCE_INVERSE_TELECINE: u32 = 4;
 
-const OP_BRIGHTNESS: GUID = GUID::from_u128(0xd1c34fa9_232f_4a3a_8940_6701ac52e229);
-const OP_CONTRAST: GUID = GUID::from_u128(0xd5d6a556_bec8_4922_baba_381586c7c0e6);
-const OP_HUE: GUID = GUID::from_u128(0x22280dc5_a885_4740_a62a_7f6dd2c4d765);
-const OP_SATURATION: GUID = GUID::from_u128(0x6f960748_88ec_4b10_a1b1_708ab7b358c2);
-const OP_DYNAMIC_RANGE: GUID = GUID::from_u128(0x1eda2ad1_e659_42e6_9df6_6cdcbf6f872c);
-const OP_EDGE: GUID = GUID::from_u128(0xecb50e18_b6dc_4b9d_b522_9f43f39ad8db);
-const OP_NOISE: GUID = GUID::from_u128(0xb6aaafd1_38be_4b4f_b05c_dbdf24d688f2);
-const OP_CADENCE: GUID = GUID::from_u128(0x761ddb5a_e3a1_40f1_93aa_3e79f30b1cc8);
-const OP_SUPER_RESOLUTION: GUID = GUID::from_u128(0x4dff7be7_3cd4_4692_822f_93d69e0096e5);
+/// GPU object → its displays → a display's video object.
+const KEY_GPU_DISPLAYS: u32 = 0x1A0003;
+const KEY_DISPLAY_VIDEO: u32 = 0x1C0005;
+
+/// One video operation, named by the key that links the video object to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Op(u32);
+
+const OP_BRIGHTNESS: Op = Op(0x1E0001);
+const OP_CONTRAST: Op = Op(0x1E0002);
+const OP_HUE: Op = Op(0x1E0003);
+const OP_SATURATION: Op = Op(0x1E0004);
+const OP_GAMMA_R: Op = Op(0x1E0009);
+const OP_GAMMA_G: Op = Op(0x1E000A);
+const OP_GAMMA_B: Op = Op(0x1E000B);
+const OP_EDGE: Op = Op(0x1E000C);
+const OP_NOISE: Op = Op(0x1E000D);
+const OP_CADENCE: Op = Op(0x1E000E);
+const OP_SUPER_RESOLUTION: Op = Op(0x1E000F);
+const OP_DYNAMIC_RANGE: Op = Op(0x1E0010);
+
+const ALL_OPS: [Op; 12] = [
+    OP_BRIGHTNESS, OP_CONTRAST, OP_HUE, OP_SATURATION, OP_GAMMA_R, OP_GAMMA_G, OP_GAMMA_B,
+    OP_EDGE, OP_NOISE, OP_CADENCE, OP_SUPER_RESOLUTION, OP_DYNAMIC_RANGE,
+];
 
 /// The operations the color page's "With the NVIDIA settings" switch covers: the four sliders,
 /// dynamic range and the three gamma channels.
-const COLOR_OPS: [GUID; 8] = [
-    OP_BRIGHTNESS,
-    OP_CONTRAST,
-    OP_HUE,
-    OP_SATURATION,
-    OP_DYNAMIC_RANGE,
-    GUID::from_u128(0x20fbfb3f_d13b_4a26_9a4f_352e402e57dc),
-    GUID::from_u128(0xba16cdaa_84a5_4b81_896e_fd218f50d3b5),
-    GUID::from_u128(0xefedbefd_493d_4886_9d7c_e3898e929fbe),
-];
+const COLOR_OPS: [Op; 8] =
+    [OP_BRIGHTNESS, OP_CONTRAST, OP_HUE, OP_SATURATION, OP_DYNAMIC_RANGE, OP_GAMMA_R, OP_GAMMA_G, OP_GAMMA_B];
+
+/// One value to write, before the operation's id is known.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Change {
+    op: Op,
+    key: u32,
+    kind: u16,
+    payload: Vec<u8>,
+}
+
+impl Change {
+    fn u32(op: Op, key: u32, v: u32) -> Self {
+        Self { op, key, kind: BLOB_U32, payload: v.to_le_bytes().to_vec() }
+    }
+
+    fn bool(op: Op, key: u32, v: bool) -> Self {
+        Self { op, key, kind: BLOB_BOOL, payload: vec![u8::from(v)] }
+    }
+}
 
 pub const ID_COLOR_NVIDIA: &str = "nv.video.color_nvidia";
 pub const ID_BRIGHTNESS: &str = "nv.video.brightness";
@@ -140,9 +169,9 @@ fn lock_unless(on: bool, items: &mut [SettingDescriptor], vi: &str, en: &str) {
 }
 
 /// Current value of `key` in `op` as the broker holds it.
-pub type Read<'a> = &'a dyn Fn(GUID, u32) -> Option<Vec<u8>>;
+pub type Read<'a> = &'a dyn Fn(Op, u32) -> Option<Vec<u8>>;
 
-fn read_u32(read: Read, op: GUID, key: u32) -> Option<u32> {
+fn read_u32(read: Read, op: Op, key: u32) -> Option<u32> {
     read(op, key).and_then(|v| Some(u32::from_le_bytes(v.get(..4)?.try_into().ok()?)))
 }
 
@@ -267,8 +296,8 @@ pub fn list(read: Read) -> Vec<SettingDescriptor> {
     out
 }
 
-/// The broker entries one setting change writes, as NVCP writes them.
-pub fn writes(setting_id: &str, value: &SettingValue) -> Option<Vec<Entry>> {
+/// The values one setting change writes, as NVCP writes them.
+pub fn writes(setting_id: &str, value: &SettingValue) -> Option<Vec<Change>> {
     let pct = || match value {
         SettingValue::Float(f) => Some(*f),
         SettingValue::Int(i) => Some(*i as f32),
@@ -279,12 +308,12 @@ pub fn writes(setting_id: &str, value: &SettingValue) -> Option<Vec<Entry>> {
         _ => None,
     };
     let mode = |b: bool| if b { MODE_NVIDIA } else { MODE_PLAYER };
-    let level = |op, raw| Some(vec![Entry::u32(op, KEY_LEVEL, raw)]);
+    let level = |op, raw| Some(vec![Change::u32(op, KEY_LEVEL, raw)]);
 
     match setting_id {
         ID_COLOR_NVIDIA => {
             let m = mode(on()?);
-            Some(COLOR_OPS.iter().map(|&op| Entry::u32(op, KEY_MODE, m)).collect())
+            Some(COLOR_OPS.iter().map(|&op| Change::u32(op, KEY_MODE, m)).collect())
         }
         ID_BRIGHTNESS => level(OP_BRIGHTNESS, brightness_raw(pct()?)),
         ID_CONTRAST => level(OP_CONTRAST, contrast_raw(pct()?)),
@@ -292,42 +321,65 @@ pub fn writes(setting_id: &str, value: &SettingValue) -> Option<Vec<Entry>> {
         ID_SATURATION => level(OP_SATURATION, saturation_raw(pct()?)),
         ID_DYNAMIC_RANGE => {
             let SettingValue::EnumId(id @ 0..=1) = value else { return None };
-            Some(vec![Entry::bool(OP_DYNAMIC_RANGE, KEY_LIMITED_RANGE, *id == 1)])
+            Some(vec![Change::bool(OP_DYNAMIC_RANGE, KEY_LIMITED_RANGE, *id == 1)])
         }
-        ID_EDGE_NVIDIA => Some(vec![Entry::u32(OP_EDGE, KEY_MODE, mode(on()?))]),
-        ID_NOISE_NVIDIA => Some(vec![Entry::u32(OP_NOISE, KEY_MODE, mode(on()?))]),
+        ID_EDGE_NVIDIA => Some(vec![Change::u32(OP_EDGE, KEY_MODE, mode(on()?))]),
+        ID_NOISE_NVIDIA => Some(vec![Change::u32(OP_NOISE, KEY_MODE, mode(on()?))]),
         ID_EDGE => level(OP_EDGE, pct()?.clamp(0.0, 100.0).round() as u32),
         ID_NOISE => level(OP_NOISE, pct()?.clamp(0.0, 100.0).round() as u32),
         ID_INVERSE_TELECINE => {
             let cadence = if on()? { CADENCE_INVERSE_TELECINE } else { 0 };
-            Some(vec![Entry::u32(OP_CADENCE, KEY_CADENCE, cadence)])
+            Some(vec![Change::u32(OP_CADENCE, KEY_CADENCE, cadence)])
         }
         ID_SUPER_RESOLUTION => {
             let SettingValue::EnumId(level @ 0..=5) = value else { return None };
-            Some(vec![Entry::u32(OP_SUPER_RESOLUTION, KEY_SUPER_RESOLUTION, *level)])
+            Some(vec![Change::u32(OP_SUPER_RESOLUTION, KEY_SUPER_RESOLUTION, *level)])
         }
         _ => None,
     }
 }
 
+/// The video operations of the first display that has a video object, as current ids.
+fn resolve(sd: &StateData) -> BTreeMap<Op, GUID> {
+    let video = sd
+        .gpus()
+        .into_iter()
+        .flat_map(|gpu| sd.links(gpu, KEY_GPU_DISPLAYS))
+        .flat_map(|display| sd.links(display, KEY_DISPLAY_VIDEO))
+        .next();
+    video
+        .map(|v| ALL_OPS.iter().filter_map(|&op| Some((op, *sd.links(v, op.0).first()?))).collect())
+        .unwrap_or_default()
+}
+
+fn list_resolved(sd: &StateData, ops: &BTreeMap<Op, GUID>) -> Vec<SettingDescriptor> {
+    list(&|op, key| sd.read(*ops.get(&op)?, key, FLAG_CURRENT))
+}
+
 /// The video list from a fresh broker connection on this thread; empty without the broker.
 pub fn list_live() -> Vec<SettingDescriptor> {
-    StateData::connect().map(|sd| list(&|op, key| sd.read(op, key, FLAG_CURRENT))).unwrap_or_default()
+    StateData::connect().map(|sd| list_resolved(&sd, &resolve(&sd))).unwrap_or_default()
 }
 
 /// Applies one setting through the broker and returns the list as it then stands.
 pub fn apply_live(setting_id: &str, value: &SettingValue) -> Result<Vec<SettingDescriptor>, BackendError> {
-    let entries = writes(setting_id, value).ok_or_else(|| BackendError::Unsupported(setting_id.into()))?;
-    let sd = StateData::connect().ok_or_else(|| BackendError::Unsupported(setting_id.into()))?;
+    let unsupported = || BackendError::Unsupported(setting_id.into());
+    let changes = writes(setting_id, value).ok_or_else(unsupported)?;
+    let sd = StateData::connect().ok_or_else(unsupported)?;
+    let ops = resolve(&sd);
+    let entries = changes
+        .into_iter()
+        .map(|c| Some(Entry { op: *ops.get(&c.op)?, key: c.key, kind: c.kind, payload: c.payload }))
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(unsupported)?;
     sd.write(&entries)
         .map_err(|e| BackendError::DriverError { code: e.code().0, message: format!("NVIDIA Video write: {e}") })?;
-    Ok(list(&|op, key| sd.read(op, key, FLAG_CURRENT)))
+    Ok(list_resolved(&sd, &ops))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeMap;
 
     /// Readings taken from NVCP: (slider, stored value).
     #[test]
@@ -355,10 +407,10 @@ mod tests {
         assert_eq!(saturation_pct(135), 70.0);
     }
 
-    type Store = BTreeMap<(u128, u32), Vec<u8>>;
+    type Store = BTreeMap<(Op, u32), Vec<u8>>;
 
-    fn store(values: &[(GUID, u32, Vec<u8>)]) -> Store {
-        values.iter().map(|(op, key, v)| ((op.to_u128(), *key), v.clone())).collect()
+    fn store(values: &[(Op, u32, Vec<u8>)]) -> Store {
+        values.iter().map(|(op, key, v)| ((*op, *key), v.clone())).collect()
     }
 
     fn u(v: u32) -> Vec<u8> {
@@ -366,7 +418,7 @@ mod tests {
     }
 
     fn listed(s: &Store) -> Vec<SettingDescriptor> {
-        list(&|op, key| s.get(&(op.to_u128(), key)).cloned())
+        list(&|op, key| s.get(&(op, key)).cloned())
     }
 
     #[test]
@@ -449,16 +501,16 @@ mod tests {
         assert!(w.iter().all(|e| e.key == KEY_MODE && e.payload == u(MODE_NVIDIA)));
 
         let w = writes(ID_BRIGHTNESS, &SettingValue::Float(0.0)).unwrap();
-        assert_eq!(w, vec![Entry::u32(OP_BRIGHTNESS, KEY_LEVEL, -100i32 as u32)]);
+        assert_eq!(w, vec![Change::u32(OP_BRIGHTNESS, KEY_LEVEL, -100i32 as u32)]);
         assert_eq!(writes(ID_CONTRAST, &SettingValue::Float(40.0)).unwrap()[0].payload, u(88));
         assert_eq!(
             writes(ID_DYNAMIC_RANGE, &SettingValue::EnumId(1)).unwrap(),
-            vec![Entry::bool(OP_DYNAMIC_RANGE, KEY_LIMITED_RANGE, true)]
+            vec![Change::bool(OP_DYNAMIC_RANGE, KEY_LIMITED_RANGE, true)]
         );
-        assert_eq!(writes(ID_EDGE, &SettingValue::Float(30.0)).unwrap(), vec![Entry::u32(OP_EDGE, KEY_LEVEL, 30)]);
+        assert_eq!(writes(ID_EDGE, &SettingValue::Float(30.0)).unwrap(), vec![Change::u32(OP_EDGE, KEY_LEVEL, 30)]);
         assert_eq!(
             writes(ID_NOISE_NVIDIA, &SettingValue::Bool(false)).unwrap(),
-            vec![Entry::u32(OP_NOISE, KEY_MODE, MODE_PLAYER)]
+            vec![Change::u32(OP_NOISE, KEY_MODE, MODE_PLAYER)]
         );
         assert_eq!(writes(ID_INVERSE_TELECINE, &SettingValue::Bool(true)).unwrap()[0].payload, u(4));
         assert_eq!(writes(ID_SUPER_RESOLUTION, &SettingValue::EnumId(5)).unwrap()[0].payload, u(5));

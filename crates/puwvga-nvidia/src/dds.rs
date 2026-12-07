@@ -7,8 +7,9 @@ use crate::nvxd::{Entry, StateData, FLAG_CURRENT};
 use puwvga_core::BackendError;
 use windows::core::GUID;
 
-/// The `DisplayMux` operation NVIDIA Control Panel reads and writes.
-const OP_DISPLAY_MUX: GUID = GUID::from_u128(0xa65029a8_15a3_49d9_8a84_6e5aab8e0942);
+/// GPU object → its adapter object → the `DisplayMux` operation.
+const KEY_GPU_ADAPTER: u32 = 0x1A0001;
+const KEY_ADAPTER_DISPLAY_MUX: u32 = 0xD0024;
 const KEY_MUX_STATE: u32 = 0x7D0001;
 const KEY_SUPPORTED: u32 = 0x7D0002;
 const KEY_AUTOMATIC: u32 = 0x7D0003;
@@ -38,19 +39,22 @@ impl Dds {
         StateData::connect().map(|data| Self { data })
     }
 
-    fn read(&self, key: u32) -> Option<Vec<u8>> {
-        self.data.read(OP_DISPLAY_MUX, key, FLAG_CURRENT)
-    }
-
-    fn write(&self, entry: Entry) -> Result<(), BackendError> {
+    /// The `DisplayMux` operation, found anew on every call: its id changes when the service
+    /// restarts (every boot), so it cannot be kept.
+    fn op(&self) -> Option<GUID> {
         self.data
-            .write(&[entry])
-            .map_err(|e| BackendError::DriverError { code: e.code().0, message: format!("NvXD DisplayMux write: {e}") })
+            .gpus()
+            .into_iter()
+            .flat_map(|gpu| self.data.links(gpu, KEY_GPU_ADAPTER))
+            .flat_map(|adapter| self.data.links(adapter, KEY_ADAPTER_DISPLAY_MUX))
+            .find(|&op| self.data.read(op, KEY_SUPPORTED, FLAG_CURRENT).is_some())
     }
 
     pub fn state(&self) -> Option<DdsState> {
-        let flag = |key| self.read(key).and_then(|v| v.first().copied()).map(|b| b != 0);
-        let mux = self.read(KEY_MUX_STATE).and_then(|v| Some(u32::from_le_bytes(v.get(..4)?.try_into().ok()?)))?;
+        let op = self.op()?;
+        let read = |key| self.data.read(op, key, FLAG_CURRENT);
+        let flag = |key| read(key).and_then(|v| v.first().copied()).map(|b| b != 0);
+        let mux = read(KEY_MUX_STATE).and_then(|v| Some(u32::from_le_bytes(v.get(..4)?.try_into().ok()?)))?;
         let state = DdsState { supported: flag(KEY_SUPPORTED)?, automatic: flag(KEY_AUTOMATIC)?, mux };
         state.supported.then_some(state)
     }
@@ -58,9 +62,15 @@ impl Dds {
     /// Switches like NVIDIA Control Panel's Apply: `automatic` lets the driver pick the GPU;
     /// otherwise automatic mode is turned off and `mux` (`MUX_IGPU` / `MUX_DGPU`) is forced.
     pub fn set(&self, automatic: bool, mux: u32) -> Result<(), BackendError> {
-        self.write(Entry::bool(OP_DISPLAY_MUX, KEY_AUTOMATIC, automatic))?;
+        let op = self.op().ok_or_else(|| BackendError::Unsupported("Display Mode".into()))?;
+        let write = |entry: Entry| {
+            self.data
+                .write(&[entry])
+                .map_err(|e| BackendError::DriverError { code: e.code().0, message: format!("NvXD DisplayMux write: {e}") })
+        };
+        write(Entry::bool(op, KEY_AUTOMATIC, automatic))?;
         if !automatic {
-            self.write(Entry::u32(OP_DISPLAY_MUX, KEY_MUX_STATE, mux))?;
+            write(Entry::u32(op, KEY_MUX_STATE, mux))?;
         }
         Ok(())
     }

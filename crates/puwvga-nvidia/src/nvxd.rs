@@ -14,6 +14,10 @@ use windows::Win32::System::Com::{
 /// `NvXDCore.SyncProxy`, served by NVDisplay.Container.
 const CLSID_SYNC_PROXY: GUID = GUID::from_u128(0xDCAB0989_1301_4319_BE5F_ADE89F88581C);
 const CALL_ATTEMPTS: usize = 3;
+/// The broker's root object; the only id that is the same on every boot (it is in the driver's DLLs).
+const ROOT: GUID = GUID::from_u128(0xd812f4ff_2e38_4afb_bec9_da365ab6ecdd);
+const KEY_ROOT_SYSTEM: u32 = 0x20024;
+const KEY_SYSTEM_GPUS: u32 = 0x190001;
 
 /// Item flags: which facet of a key an item carries. Writes always use `FLAG_CURRENT`.
 pub const FLAG_CURRENT: u16 = 4;
@@ -66,6 +70,21 @@ impl Entry {
     pub fn bool(op: GUID, key: u32, v: bool) -> Self {
         Self { op, key, kind: BLOB_BOOL, payload: vec![u8::from(v)] }
     }
+}
+
+/// GUIDs as the broker sends them: 16 bytes each, in memory layout.
+fn guids(bytes: &[u8]) -> Vec<GUID> {
+    bytes
+        .as_chunks::<16>()
+        .0
+        .iter()
+        .map(|b| {
+            let u16_at = |i: usize| u16::from_le_bytes([b[i], b[i + 1]]);
+            let mut tail = [0u8; 8];
+            tail.copy_from_slice(&b[8..]);
+            GUID::from_values(u32::from_le_bytes([b[0], b[1], b[2], b[3]]), u16_at(4), u16_at(6), tail)
+        })
+        .collect()
 }
 
 /// A batch in CoTaskMem memory: the COM proxy frees `[in,out]` data and hands back new.
@@ -156,9 +175,21 @@ impl StateData {
     }
 
     /// The `flags` facet of `key` (`FLAG_CURRENT` for the value); `None` when the broker has none.
+    /// An operation the broker does not know answers with an empty payload.
     pub fn read(&self, op: GUID, key: u32, flags: u16) -> Option<Vec<u8>> {
         let probe = Entry { op, key, kind: BLOB_EMPTY, payload: Vec::new() };
-        self.call(&[probe], flags, IStateData::read).ok()
+        self.call(&[probe], flags, IStateData::read).ok().filter(|v| !v.is_empty())
+    }
+
+    /// The objects `key` of `op` links to (a list of GUIDs).
+    pub fn links(&self, op: GUID, key: u32) -> Vec<GUID> {
+        self.read(op, key, FLAG_CURRENT).map(|v| guids(&v)).unwrap_or_default()
+    }
+
+    /// Every GPU object NvXDCore exposes. Object ids are made per boot of the service; only the
+    /// root is fixed, and NVCP walks down from it the same way.
+    pub fn gpus(&self) -> Vec<GUID> {
+        self.links(ROOT, KEY_ROOT_SYSTEM).into_iter().flat_map(|sys| self.links(sys, KEY_SYSTEM_GPUS)).collect()
     }
 
     /// Writes the entries in one batch, as NVIDIA Control Panel does for a group of values.
@@ -181,5 +212,23 @@ mod tests {
         assert_eq!(size_of::<Batch>(), 0x10);
         assert_eq!(size_of::<Blob>(), 8);
         assert_eq!(std::mem::offset_of!(Blob, size), 4);
+    }
+
+    #[test]
+    fn decodes_guid_lists() {
+        // The root's system link as the broker returned it to NVCP.
+        let bytes = [
+            0x50, 0xb8, 0x5c, 0x1c, 0x30, 0x26, 0xa1, 0x46, 0x9e, 0x40, 0x17, 0x8a, 0xe8, 0xe8, 0x57, 0xc0,
+        ];
+        assert_eq!(guids(&bytes), [GUID::from_u128(0x1c5cb850_2630_46a1_9e40_178ae8e857c0)]);
+        assert!(guids(&bytes[..15]).is_empty());
+    }
+
+    /// Walks the live tree from the root; needs NVDisplay.Container.
+    #[test]
+    #[ignore]
+    fn finds_live_gpus() {
+        let sd = StateData::connect().expect("NVDisplay.Container");
+        assert!(!sd.gpus().is_empty());
     }
 }
