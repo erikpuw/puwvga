@@ -18,6 +18,10 @@ const CALL_ATTEMPTS: usize = 3;
 const ROOT: GUID = GUID::from_u128(0xd812f4ff_2e38_4afb_bec9_da365ab6ecdd);
 const KEY_ROOT_SYSTEM: u32 = 0x20024;
 const KEY_SYSTEM_GPUS: u32 = 0x190001;
+/// GPU object → its adapter object.
+pub const KEY_GPU_ADAPTER: u32 = 0x1A0001;
+/// Adapter name: a string blob, `u32 1; u32 0;` then UTF-16 ("NVIDIA GeForce …", "Intel(R) …").
+const KEY_ADAPTER_NAME: u32 = 0xD0004;
 
 /// Item flags: which facet of a key an item carries. Writes always use `FLAG_CURRENT`.
 pub const FLAG_CURRENT: u16 = 4;
@@ -85,6 +89,11 @@ fn guids(bytes: &[u8]) -> Vec<GUID> {
             GUID::from_values(u32::from_le_bytes([b[0], b[1], b[2], b[3]]), u16_at(4), u16_at(6), tail)
         })
         .collect()
+}
+
+fn utf16(bytes: &[u8]) -> String {
+    let units: Vec<u16> = bytes.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).take_while(|&u| u != 0).collect();
+    String::from_utf16_lossy(&units)
 }
 
 /// A batch in CoTaskMem memory: the COM proxy frees `[in,out]` data and hands back new.
@@ -192,6 +201,14 @@ impl StateData {
         self.links(ROOT, KEY_ROOT_SYSTEM).into_iter().flat_map(|sys| self.links(sys, KEY_SYSTEM_GPUS)).collect()
     }
 
+    /// Whether the GPU object is an NVIDIA GPU (NvXDCore also lists the iGPU).
+    pub fn is_nvidia(&self, gpu: GUID) -> bool {
+        self.links(gpu, KEY_GPU_ADAPTER)
+            .first()
+            .and_then(|&adapter| self.read(adapter, KEY_ADAPTER_NAME, FLAG_CURRENT))
+            .is_some_and(|name| utf16(name.get(8..).unwrap_or_default()).starts_with("NVIDIA"))
+    }
+
     /// Writes the entries in one batch, as NVIDIA Control Panel does for a group of values.
     pub fn write(&self, entries: &[Entry]) -> windows::core::Result<()> {
         self.call(entries, FLAG_CURRENT, IStateData::write).map(|_| ())
@@ -224,11 +241,18 @@ mod tests {
         assert!(guids(&bytes[..15]).is_empty());
     }
 
+    #[test]
+    fn decodes_adapter_names() {
+        let name: Vec<u8> = "NVIDIA ".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        assert_eq!(utf16(&name), "NVIDIA");
+    }
+
     /// Walks the live tree from the root; needs NVDisplay.Container.
     #[test]
     #[ignore]
     fn finds_live_gpus() {
         let sd = StateData::connect().expect("NVDisplay.Container");
-        assert!(!sd.gpus().is_empty());
+        let gpus = sd.gpus();
+        assert!(gpus.iter().any(|&g| sd.is_nvidia(g)), "{gpus:?}");
     }
 }

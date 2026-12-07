@@ -3,12 +3,11 @@
 //! NVIDIA publishes no API for this. NVIDIA Control Panel's "Manage Display mode" page reads and
 //! writes items of a `DisplayMux` operation through NvXDCore's settings broker (see `nvxd`).
 //! Only the driver is needed, not NVIDIA App.
-use crate::nvxd::{Entry, StateData, FLAG_CURRENT};
+use crate::nvxd::{Entry, StateData, FLAG_CURRENT, KEY_GPU_ADAPTER};
 use puwvga_core::BackendError;
 use windows::core::GUID;
 
-/// GPU object → its adapter object → the `DisplayMux` operation.
-const KEY_GPU_ADAPTER: u32 = 0x1A0001;
+/// Adapter object → its `DisplayMux` operation.
 const KEY_ADAPTER_DISPLAY_MUX: u32 = 0xD0024;
 const KEY_MUX_STATE: u32 = 0x7D0001;
 const KEY_SUPPORTED: u32 = 0x7D0002;

@@ -339,17 +339,27 @@ pub fn writes(setting_id: &str, value: &SettingValue) -> Option<Vec<Change>> {
     }
 }
 
-/// The video operations of the first display that has a video object, as current ids.
+/// The video operations as current ids. The per-display pages come from the first display the
+/// NVIDIA GPU drives; with the panel on the iGPU (Optimus) there is none and NVCP hides those
+/// pages too. RTX Video Super Resolution is global, so any display's video object serves it.
 fn resolve(sd: &StateData) -> BTreeMap<Op, GUID> {
-    let video = sd
-        .gpus()
-        .into_iter()
-        .flat_map(|gpu| sd.links(gpu, KEY_GPU_DISPLAYS))
-        .flat_map(|display| sd.links(display, KEY_DISPLAY_VIDEO))
-        .next();
-    video
-        .map(|v| ALL_OPS.iter().filter_map(|&op| Some((op, *sd.links(v, op.0).first()?))).collect())
-        .unwrap_or_default()
+    let (mut nvidia, mut any) = (None, None);
+    for gpu in sd.gpus() {
+        let is_nvidia = sd.is_nvidia(gpu);
+        for video in sd.links(gpu, KEY_GPU_DISPLAYS).into_iter().flat_map(|d| sd.links(d, KEY_DISPLAY_VIDEO)) {
+            any.get_or_insert(video);
+            if is_nvidia {
+                nvidia.get_or_insert(video);
+            }
+        }
+    }
+    let link = |video: GUID, op: Op| Some((op, *sd.links(video, op.0).first()?));
+    let mut ops: BTreeMap<Op, GUID> =
+        nvidia.map(|v| ALL_OPS.iter().filter_map(|&op| link(v, op)).collect()).unwrap_or_default();
+    if let (false, Some(v)) = (ops.contains_key(&OP_SUPER_RESOLUTION), any) {
+        ops.extend(link(v, OP_SUPER_RESOLUTION));
+    }
+    ops
 }
 
 fn list_resolved(sd: &StateData, ops: &BTreeMap<Op, GUID>) -> Vec<SettingDescriptor> {
