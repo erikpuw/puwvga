@@ -203,13 +203,58 @@ impl Default for CtlPixtxMatrixConfig {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+pub struct CtlPixtx1DLutConfig {
+    pub size: u32,
+    pub version: u8,
+    pub _pad0: [u8; 3],
+    pub sampling_type: u32,
+    pub num_samples_per_channel: u32,
+    pub num_channels: u32,
+    pub _pad1: u32,
+    pub p_sample_values: *mut f64,
+    pub p_sample_positions: *mut f64,
+}
+
+impl Default for CtlPixtx1DLutConfig {
+    fn default() -> Self {
+        Self {
+            size: std::mem::size_of::<Self>() as u32,
+            version: 0,
+            _pad0: [0; 3],
+            sampling_type: CTL_PIXTX_LUT_SAMPLING_TYPE_UNIFORM,
+            num_samples_per_channel: 0,
+            num_channels: 0,
+            _pad1: 0,
+            p_sample_values: std::ptr::null_mut(),
+            p_sample_positions: std::ptr::null_mut(),
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub union CtlPixtxConfig {
+    pub one_d_lut: CtlPixtx1DLutConfig,
+    pub matrix: CtlPixtxMatrixConfig,
+}
+
+impl Default for CtlPixtxConfig {
+    fn default() -> Self {
+        Self {
+            matrix: CtlPixtxMatrixConfig::default(),
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
 pub struct CtlPixtxBlockConfig {
     pub size: u32,
     pub version: u8,
     pub _pad0: [u8; 3],
     pub block_id: u32,
     pub block_type: u32,
-    pub matrix_config: CtlPixtxMatrixConfig,
+    pub config: CtlPixtxConfig,
 }
 
 impl Default for CtlPixtxBlockConfig {
@@ -220,7 +265,7 @@ impl Default for CtlPixtxBlockConfig {
             _pad0: [0; 3],
             block_id: 0,
             block_type: 0,
-            matrix_config: CtlPixtxMatrixConfig::default(),
+            config: CtlPixtxConfig::default(),
         }
     }
 }
@@ -282,12 +327,48 @@ impl Default for CtlPixtxPipeSetConfig {
 pub const CTL_GET_OPERATION_FLAG_CURRENT: u32 = 1 << 0;
 pub const CTL_SET_OPERATION_CUSTOM: u32 = 1;
 pub const CTL_LACE_TRIGGER_FLAG_FIXED_AGGRESSIVENESS: u32 = 1 << 1;
+pub const CTL_PIXTX_BLOCK_TYPE_1D_LUT: u32 = 1;
 pub const CTL_PIXTX_BLOCK_TYPE_3X3_MATRIX: u32 = 3;
 pub const CTL_PIXTX_BLOCK_TYPE_3X3_MATRIX_AND_OFFSETS: u32 = 4;
+pub const CTL_PIXTX_LUT_SAMPLING_TYPE_UNIFORM: u32 = 0;
+pub const CTL_PIXTX_LUT_SAMPLING_TYPE_NONUNIFORM: u32 = 1;
+pub const CTL_PIXTX_PIPE_SET_CONFIG_FLAG_PERSIST_ACROSS_POWER_EVENTS: u32 = 1 << 0;
 pub const CTL_PIXTX_CONFIG_QUERY_TYPE_CAPABILITY: u32 = 0;
 pub const CTL_PIXTX_CONFIG_QUERY_TYPE_CURRENT: u32 = 1;
 pub const CTL_PIXTX_CONFIG_OPER_TYPE_RESTORE_DEFAULT: u32 = 1;
 pub const CTL_PIXTX_CONFIG_OPER_TYPE_SET_CUSTOM: u32 = 2;
+
+/// Builds a 3-channel (or `num_channels`-channel) normalized `f64` 1D LUT sample buffer
+/// laid out as contiguous R, G, B channel arrays (`num_samples * num_channels` elements)
+/// matching Intel IGCL `ctl_pixtx_1dlut_config_t::pSampleValues`.
+pub fn build_1d_lut_samples(
+    brightness: f32,
+    contrast: f32,
+    gamma: f32,
+    num_samples: usize,
+    num_channels: usize,
+) -> Vec<f64> {
+    let n = num_samples.max(2);
+    let ch = num_channels.max(1);
+    let c_scale = (contrast.clamp(10.0, 100.0) as f64) / 50.0;
+    let b_offset = ((brightness.clamp(0.0, 100.0) as f64) - 50.0) / 100.0;
+    let inv_gamma = 1.0 / (gamma.clamp(0.5, 2.5) as f64);
+
+    let mut channel = Vec::with_capacity(n);
+    let denom = (n - 1) as f64;
+    for i in 0..n {
+        let x = (i as f64) / denom;
+        let linear = ((x - 0.5) * c_scale + 0.5 + b_offset).clamp(0.0, 1.0);
+        let curved = linear.powf(inv_gamma).clamp(0.0, 1.0);
+        channel.push(curved);
+    }
+
+    let mut out = Vec::with_capacity(n * ch);
+    for _ in 0..ch {
+        out.extend_from_slice(&channel);
+    }
+    out
+}
 
 /// Builds a 3x3 Color Space Conversion (CSC) matrix for Saturation (0.0..=100.0, neutral 50.0)
 /// and Hue (-180.0..=180.0, neutral 0.0) using BT.709 luma weights.
@@ -499,11 +580,24 @@ mod tests {
         assert_eq!(std::mem::size_of::<CtlInitArgs>(), 36);
         assert_eq!(std::mem::size_of::<CtlGetBrightness>(), 16);
         assert_eq!(std::mem::size_of::<CtlSetBrightness>(), 16);
+        assert_eq!(std::mem::size_of::<CtlPixtx1DLutConfig>(), 40);
+        assert_eq!(std::mem::offset_of!(CtlPixtx1DLutConfig, p_sample_values), 24);
+        assert_eq!(std::mem::size_of::<CtlPixtxConfig>(), 128);
         assert_eq!(std::mem::size_of::<CtlPixtxMatrixConfig>(), 128);
         assert_eq!(std::mem::size_of::<CtlPixtxBlockConfig>(), 144);
         assert_eq!(std::mem::size_of::<CtlPixtxPipeGetConfig>(), 272);
         assert_eq!(std::mem::size_of::<CtlPixtxPipeSetConfig>(), 32);
         assert!(std::mem::size_of::<CtlDeviceAdapterProperties>() >= 260);
+    }
+
+    #[test]
+    fn lut_samples_linear_at_neutral_settings() {
+        let samples = build_1d_lut_samples(50.0, 50.0, 1.0, 256, 3);
+        assert_eq!(samples.len(), 256 * 3);
+        assert!((samples[0] - 0.0).abs() < 1e-12);
+        assert!((samples[255] - 1.0).abs() < 1e-12);
+        assert!((samples[256] - 0.0).abs() < 1e-12);
+        assert!((samples[512 + 128] - (128.0 / 255.0)).abs() < 1e-12);
     }
 
     #[test]

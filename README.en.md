@@ -26,7 +26,7 @@
 | Feature | What it does |
 |---|---|
 | **GPU detection** | Finds every GPU in the machine (single-GPU desktop or iGPU + dGPU laptop) and maps each display to the GPU that drives it. |
-| **Color** | Brightness, contrast and gamma through the Windows gamma ramp, for every vendor. Saturation and hue through the driver: Intel IGCL's HueSat block, NVIDIA Digital Vibrance, AMD `ADL2_Display_Color_Set`. Intel also gets LACE (Dynamic Contrast Enhancement). |
+| **Color** | On Intel iGPU displays with a hardware 1D LUT, brightness, contrast and gamma are written straight to IGCL's 1D LUT block with power-event persistence, so games running on the dGPU under Optimus do not reset your colors. On NVIDIA, AMD or panels without a hardware 1D LUT, those controls use the Windows gamma ramp. Saturation and hue go through the driver: Intel IGCL's HueSat block, NVIDIA Digital Vibrance, AMD `ADL2_Display_Color_Set`. Intel also gets LACE (Dynamic Contrast Enhancement). |
 | **Color follows the panel** | Color settings are stored per panel EDID, not per GPU. After a MUX switch, coming back to the app re-applies them on the new GPU. |
 | **Display Mode (MUX)** | Pick Auto, Optimus or NVIDIA GPU and it switches right away. The app sends the request straight to the driver's `NVDisplay.Container` service, the same way NVIDIA Control Panel's Apply does, so neither NVIDIA App nor Control Panel is needed. No admin rights required. |
 | **Resolution** | Changes resolution and refresh rate through Windows CCD, with a 15-second auto-revert if you don't confirm. |

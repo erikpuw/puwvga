@@ -33,12 +33,8 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
                 if let Some(disp) = state.displays.get(state.selected_display_idx).cloned() {
                     let def = ColorSettings::default();
                     let _ = apply_gamma_ramp(&disp.device_name, def.brightness, def.contrast, def.gamma);
-                    if let Some(gpu) = state.owner_gpu_for_display(&disp).cloned() {
-                        if let Some(b) = state.backends.get(&gpu.vendor).cloned() {
-                            let res = b.set_color(&gpu.id, &disp, &def);
-                            state.handle_backend_result(res, "Đã khôi phục màu mặc định");
-                        }
-                    }
+                    let res = state.apply_display_color(&disp, &def);
+                    state.handle_backend_result(res, "Đã khôi phục màu mặc định");
                     state.color_by_display.insert(disp.panel_key, def);
                     state.auto_save_preset();
                 }
@@ -196,7 +192,11 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
     );
 
     if gamma_live_changed {
-        let _ = apply_gamma_ramp(&disp.device_name, color.brightness, color.contrast, color.gamma);
+        if state.display_uses_driver_lut(&disp) {
+            let _ = state.apply_display_color(&disp, &color);
+        } else {
+            let _ = apply_gamma_ramp(&disp.device_name, color.brightness, color.contrast, color.gamma);
+        }
     }
 
     setting_card_with_icon(
@@ -416,18 +416,14 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
         .insert(disp.panel_key.clone(), color.clone());
     if changed {
         state.auto_save_preset();
-        if let Some(gpu) = owner {
-            if let Some(b) = state.backends.get(&gpu.vendor).cloned() {
-                let res = b.set_color(&gpu.id, &disp, &color);
-                state.handle_backend_result(
-                    res,
-                    if is_vi {
-                        "Đã áp dụng & lưu cấu hình màu"
-                    } else {
-                        "Applied & saved color settings"
-                    },
-                );
-            }
-        }
+        let res = state.apply_display_color(&disp, &color);
+        state.handle_backend_result(
+            res,
+            if is_vi {
+                "Đã áp dụng & lưu cấu hình màu"
+            } else {
+                "Applied & saved color settings"
+            },
+        );
     }
 }

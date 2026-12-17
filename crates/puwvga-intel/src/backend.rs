@@ -204,26 +204,95 @@ impl IntelBackend {
         (unsafe { get(disp, &mut lace) } == CTL_RESULT_SUCCESS).then_some(lace)
     }
 
-    /// The pipeline's `3X3_MATRIX` block, which Intel's color sample uses for hue/saturation
-    /// (the `3X3_MATRIX_AND_OFFSETS` block is the linear-space CSC between DeGamma and Gamma).
-    fn hue_sat_block(rt: &IntelRuntime, disp: CtlDisplayOutputHandle) -> Option<CtlPixtxBlockConfig> {
-        let get = rt.fn_pixtx_get?;
+    /// Queries all pixel transformation blocks supported by `disp`.
+    fn pixtx_blocks(rt: &IntelRuntime, disp: CtlDisplayOutputHandle) -> Vec<CtlPixtxBlockConfig> {
+        let Some(get) = rt.fn_pixtx_get else {
+            return Vec::new();
+        };
         let mut caps = CtlPixtxPipeGetConfig {
             oper_type: CTL_PIXTX_CONFIG_QUERY_TYPE_CAPABILITY,
             ..Default::default()
         };
-        if unsafe { get(disp, &mut caps) } != CTL_RESULT_SUCCESS || !(1..=32).contains(&caps.num_blocks) {
-            return None;
+        if unsafe { get(disp, &mut caps) } != CTL_RESULT_SUCCESS
+            || !(1..=32).contains(&caps.num_blocks)
+        {
+            return Vec::new();
         }
         let mut blocks = vec![CtlPixtxBlockConfig::default(); caps.num_blocks as usize];
         caps.p_block_configs = blocks.as_mut_ptr();
         if unsafe { get(disp, &mut caps) } != CTL_RESULT_SUCCESS {
-            return None;
+            return Vec::new();
         }
         blocks
-            .into_iter()
+    }
+
+    fn normalize_block(b: &CtlPixtxBlockConfig) -> CtlPixtxBlockConfig {
+        CtlPixtxBlockConfig {
+            size: std::mem::size_of::<CtlPixtxBlockConfig>() as u32,
+            ..*b
+        }
+    }
+
+    /// Output 1D LUT block (`rfind` picks the post-CSC Gamma LUT rather than input DeGamma).
+    fn gamma_lut_block(blocks: &[CtlPixtxBlockConfig]) -> Option<CtlPixtxBlockConfig> {
+        blocks
+            .iter()
+            .rfind(|b| {
+                b.block_type == CTL_PIXTX_BLOCK_TYPE_1D_LUT
+                    && unsafe { b.config.one_d_lut.sampling_type }
+                        == CTL_PIXTX_LUT_SAMPLING_TYPE_UNIFORM
+            })
+            .map(Self::normalize_block)
+    }
+
+    /// The pipeline's `3X3_MATRIX` block, which Intel's color sample uses for hue/saturation
+    /// (the `3X3_MATRIX_AND_OFFSETS` block is the linear-space CSC between DeGamma and Gamma).
+    fn hue_sat_block(blocks: &[CtlPixtxBlockConfig]) -> Option<CtlPixtxBlockConfig> {
+        blocks
+            .iter()
             .find(|b| b.block_type == CTL_PIXTX_BLOCK_TYPE_3X3_MATRIX)
-            .map(|b| CtlPixtxBlockConfig { size: std::mem::size_of::<CtlPixtxBlockConfig>() as u32, ..b })
+            .map(Self::normalize_block)
+    }
+
+    /// Applies pixel transformation blocks with `PERSIST_ACROSS_POWER_EVENTS`, falling back to
+    /// non-persistent flags or per-block writes if the driver rejects either.
+    fn apply_pixtx_blocks(
+        set: FnCtlPixelTransformationSetConfig,
+        disp: CtlDisplayOutputHandle,
+        blocks: &mut [CtlPixtxBlockConfig],
+    ) -> CtlResult {
+        let try_set = |slice: &mut [CtlPixtxBlockConfig], flags: u32| -> CtlResult {
+            let mut pipe = CtlPixtxPipeSetConfig {
+                oper_type: CTL_PIXTX_CONFIG_OPER_TYPE_SET_CUSTOM,
+                flags,
+                num_blocks: slice.len() as u32,
+                p_block_configs: slice.as_mut_ptr(),
+                ..Default::default()
+            };
+            unsafe { set(disp, &mut pipe) }
+        };
+
+        let mut st = try_set(blocks, CTL_PIXTX_PIPE_SET_CONFIG_FLAG_PERSIST_ACROSS_POWER_EVENTS);
+        if st != CTL_RESULT_SUCCESS {
+            st = try_set(blocks, 0);
+        }
+        if st != CTL_RESULT_SUCCESS && blocks.len() > 1 {
+            for b in blocks.iter_mut() {
+                let single = std::slice::from_mut(b);
+                let mut one = try_set(
+                    single,
+                    CTL_PIXTX_PIPE_SET_CONFIG_FLAG_PERSIST_ACROSS_POWER_EVENTS,
+                );
+                if one != CTL_RESULT_SUCCESS {
+                    one = try_set(single, 0);
+                }
+                if one != CTL_RESULT_SUCCESS {
+                    return one;
+                }
+            }
+            return CTL_RESULT_SUCCESS;
+        }
+        st
     }
 
     /// Finds the IGCL device and output whose Windows encoder id equals the CCD target id.
@@ -312,6 +381,18 @@ impl GpuBackend for IntelBackend {
         Ok(out)
     }
 
+    fn owns_display_lut(&self, display: &DisplayOutputInfo) -> bool {
+        let rt = self.runtime.lock().unwrap();
+        if rt.fn_pixtx_set.is_none() {
+            return false;
+        }
+        let Some((_, disp)) = Self::display_target(&rt, display.target_id) else {
+            return false;
+        };
+        let blocks = Self::pixtx_blocks(&rt, disp);
+        Self::gamma_lut_block(&blocks).is_some()
+    }
+
     fn get_color(
         &self,
         _adapter: &GpuId,
@@ -368,16 +449,57 @@ impl GpuBackend for IntelBackend {
                     check(unsafe { set_lace(disp, &mut lace) }, "ctlSetLACEConfig")?;
                 }
             }
-            if let (Some(set), Some(mut block)) = (rt.fn_pixtx_set, Self::hue_sat_block(&rt, disp)) {
-                block.matrix_config.matrix =
-                    build_csc_matrix(settings.vibrance_or_saturation, settings.hue);
-                let mut pipe = CtlPixtxPipeSetConfig {
-                    oper_type: CTL_PIXTX_CONFIG_OPER_TYPE_SET_CUSTOM,
-                    num_blocks: 1,
-                    p_block_configs: &mut block,
-                    ..Default::default()
-                };
-                check(unsafe { set(disp, &mut pipe) }, "ctlPixelTransformationSetConfig")?;
+            if let Some(set) = rt.fn_pixtx_set {
+                let blocks = Self::pixtx_blocks(&rt, disp);
+                let mut to_apply = Vec::new();
+                // Keep sample buffer alive across `apply_pixtx_blocks` since `p_sample_values` borrows it.
+                let mut _lut_samples: Vec<f64> = Vec::new();
+
+                if let Some(mut lut_block) = Self::gamma_lut_block(&blocks) {
+                    let cap_lut = unsafe { lut_block.config.one_d_lut };
+                    let num_samples = if cap_lut.num_samples_per_channel == 0 {
+                        256
+                    } else {
+                        (cap_lut.num_samples_per_channel as usize).clamp(2, 8192)
+                    };
+                    let num_channels = if cap_lut.num_channels == 0 {
+                        3
+                    } else {
+                        (cap_lut.num_channels as usize).clamp(1, 3)
+                    };
+                    _lut_samples = build_1d_lut_samples(
+                        settings.brightness,
+                        settings.contrast,
+                        settings.gamma,
+                        num_samples,
+                        num_channels,
+                    );
+                    lut_block.config.one_d_lut = CtlPixtx1DLutConfig {
+                        size: std::mem::size_of::<CtlPixtx1DLutConfig>() as u32,
+                        version: 0,
+                        _pad0: [0; 3],
+                        sampling_type: CTL_PIXTX_LUT_SAMPLING_TYPE_UNIFORM,
+                        num_samples_per_channel: num_samples as u32,
+                        num_channels: num_channels as u32,
+                        _pad1: 0,
+                        p_sample_values: _lut_samples.as_mut_ptr(),
+                        p_sample_positions: std::ptr::null_mut(),
+                    };
+                    to_apply.push(lut_block);
+                }
+
+                if let Some(mut mat_block) = Self::hue_sat_block(&blocks) {
+                    mat_block.config.matrix.matrix =
+                        build_csc_matrix(settings.vibrance_or_saturation, settings.hue);
+                    to_apply.push(mat_block);
+                }
+
+                if !to_apply.is_empty() {
+                    check(
+                        Self::apply_pixtx_blocks(set, disp, &mut to_apply),
+                        "ctlPixelTransformationSetConfig",
+                    )?;
+                }
             }
         }
         drop(rt);
@@ -625,6 +747,126 @@ mod tests {
             }
             Err(BackendError::DllNotFound(_)) => {}
             Err(e) => panic!("Unexpected Intel IGCL error: {e}"),
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn probe_intel_pixtx_pipeline() {
+        let Ok(backend) = IntelBackend::try_load() else {
+            println!("No Intel IGCL DLL");
+            return;
+        };
+        let rt = backend.runtime.lock().unwrap();
+        let get = rt.fn_pixtx_get.expect("fn_pixtx_get");
+        for &dev in &rt.device_handles {
+            let mut count = 0u32;
+            let _ = unsafe { (rt.fn_enum_displays)(dev, &mut count, std::ptr::null_mut()) };
+            let mut displays = vec![std::ptr::null_mut(); count as usize];
+            if count == 0
+                || unsafe { (rt.fn_enum_displays)(dev, &mut count, displays.as_mut_ptr()) }
+                    != CTL_RESULT_SUCCESS
+            {
+                continue;
+            }
+            for &disp in &displays {
+                let mut enc_id = 0u64;
+                if let Some(get_props) = rt.fn_get_display_props {
+                    let mut props = CtlDisplayProperties::default();
+                    if unsafe { get_props(disp, &mut props) } == CTL_RESULT_SUCCESS {
+                        enc_id = props.os_display_encoder_id;
+                    }
+                }
+                let mut caps = CtlPixtxPipeGetConfig {
+                    oper_type: CTL_PIXTX_CONFIG_QUERY_TYPE_CAPABILITY,
+                    ..Default::default()
+                };
+                let st = unsafe { get(disp, &mut caps) };
+                println!("disp enc={enc_id} get_caps st=0x{st:08x} num_blocks={}", caps.num_blocks);
+                if st != CTL_RESULT_SUCCESS || !(1..=32).contains(&caps.num_blocks) {
+                    continue;
+                }
+                let mut blocks = vec![CtlPixtxBlockConfig::default(); caps.num_blocks as usize];
+                caps.p_block_configs = blocks.as_mut_ptr();
+                let st2 = unsafe { get(disp, &mut caps) };
+                println!("  get_blocks st=0x{st2:08x}");
+                for (idx, b) in blocks.iter().enumerate() {
+                    println!(
+                        "  block[{idx}]: id={} type={} (size={} ver={})",
+                        b.block_id, b.block_type, b.size, b.version
+                    );
+                    if b.block_type == CTL_PIXTX_BLOCK_TYPE_1D_LUT {
+                        let lut = unsafe { b.config.one_d_lut };
+                        println!(
+                            "    1DLUT sampling={} samples_per_ch={} channels={} size={} ver={}",
+                            lut.sampling_type,
+                            lut.num_samples_per_channel,
+                            lut.num_channels,
+                            lut.size,
+                            lut.version
+                        );
+                    }
+                }
+
+                // Live round-trip check on the first panel that has a Uniform 1D LUT + 3x3 Matrix.
+                if let Some(mut lut_b) = IntelBackend::gamma_lut_block(&blocks) {
+                    let cap_lut = unsafe { lut_b.config.one_d_lut };
+                    let n = (cap_lut.num_samples_per_channel as usize).clamp(2, 8192);
+                    let ch = (cap_lut.num_channels as usize).clamp(1, 3);
+                    let mut orig_samples = vec![0.0_f64; n * ch];
+                    let mut cur_lut = lut_b;
+                    cur_lut.config.one_d_lut = CtlPixtx1DLutConfig {
+                        size: std::mem::size_of::<CtlPixtx1DLutConfig>() as u32,
+                        version: 0,
+                        _pad0: [0; 3],
+                        sampling_type: CTL_PIXTX_LUT_SAMPLING_TYPE_UNIFORM,
+                        num_samples_per_channel: n as u32,
+                        num_channels: ch as u32,
+                        _pad1: 0,
+                        p_sample_values: orig_samples.as_mut_ptr(),
+                        p_sample_positions: std::ptr::null_mut(),
+                    };
+                    let mut cur_get = CtlPixtxPipeGetConfig {
+                        oper_type: CTL_PIXTX_CONFIG_QUERY_TYPE_CURRENT,
+                        num_blocks: 1,
+                        p_block_configs: &mut cur_lut,
+                        ..Default::default()
+                    };
+                    let get_cur_st = unsafe { get(disp, &mut cur_get) };
+                    println!("  get_current 1DLUT st=0x{get_cur_st:08x}");
+
+                    let mut test_samples = build_1d_lut_samples(52.0, 50.0, 1.05, n, ch);
+                    lut_b.config.one_d_lut = CtlPixtx1DLutConfig {
+                        size: std::mem::size_of::<CtlPixtx1DLutConfig>() as u32,
+                        version: 0,
+                        _pad0: [0; 3],
+                        sampling_type: CTL_PIXTX_LUT_SAMPLING_TYPE_UNIFORM,
+                        num_samples_per_channel: n as u32,
+                        num_channels: ch as u32,
+                        _pad1: 0,
+                        p_sample_values: test_samples.as_mut_ptr(),
+                        p_sample_positions: std::ptr::null_mut(),
+                    };
+                    let set = rt.fn_pixtx_set.expect("fn_pixtx_set");
+                    let mut pipe_persist = CtlPixtxPipeSetConfig {
+                        oper_type: CTL_PIXTX_CONFIG_OPER_TYPE_SET_CUSTOM,
+                        flags: CTL_PIXTX_PIPE_SET_CONFIG_FLAG_PERSIST_ACROSS_POWER_EVENTS,
+                        num_blocks: 1,
+                        p_block_configs: &mut lut_b,
+                        ..Default::default()
+                    };
+                    let set_st = unsafe { set(disp, &mut pipe_persist) };
+                    println!("  set_custom 1DLUT (persist=1) st=0x{set_st:08x}");
+                    assert_eq!(set_st, CTL_RESULT_SUCCESS);
+
+                    if get_cur_st == CTL_RESULT_SUCCESS {
+                        lut_b.config.one_d_lut.p_sample_values = orig_samples.as_mut_ptr();
+                        let restore_st = IntelBackend::apply_pixtx_blocks(set, disp, std::slice::from_mut(&mut lut_b));
+                        println!("  restore 1DLUT st=0x{restore_st:08x}");
+                        assert_eq!(restore_st, CTL_RESULT_SUCCESS);
+                    }
+                }
+            }
         }
     }
 }

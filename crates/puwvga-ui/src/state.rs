@@ -395,17 +395,7 @@ impl AppState {
             if let Some(color) = saved_color {
                 self.color_by_display
                     .insert(disp.panel_key.clone(), color.clone());
-                let _ = apply_gamma_ramp(
-                    &disp.device_name,
-                    color.brightness,
-                    color.contrast,
-                    color.gamma,
-                );
-                if let Some(gpu) = self.owner_gpu_for_display(disp).cloned() {
-                    if let Some(backend) = self.backends.get(&gpu.vendor) {
-                        let _ = backend.set_color(&gpu.id, disp, &color);
-                    }
-                }
+                let _ = self.apply_display_color(disp, &color);
             } else {
                 let mut initial = if let Some(gpu) = self.owner_gpu_for_display(disp) {
                     self.backends
@@ -463,6 +453,47 @@ impl AppState {
             .iter()
             .find(|g| g.luid_low == disp.adapter_luid_low && g.luid_high == disp.adapter_luid_high)
             .or_else(|| self.adapters.first())
+    }
+
+    pub fn display_uses_driver_lut(&self, disp: &DisplayOutputInfo) -> bool {
+        self.owner_gpu_for_display(disp)
+            .and_then(|gpu| self.backends.get(&gpu.vendor))
+            .is_some_and(|b| b.owns_display_lut(disp))
+    }
+
+    /// Applies color settings to `disp`, routing Brightness/Contrast/Gamma to the driver's
+    /// hardware 1D LUT when supported (and neutralizing GDI gamma ramp to avoid double-apply).
+    pub fn apply_display_color(
+        &self,
+        disp: &DisplayOutputInfo,
+        color: &ColorSettings,
+    ) -> Result<(), BackendError> {
+        if let Some(gpu) = self.owner_gpu_for_display(disp) {
+            if let Some(backend) = self.backends.get(&gpu.vendor) {
+                if backend.owns_display_lut(disp) {
+                    if let Some((b, c, g)) = read_gamma_ramp_estimate(&disp.device_name) {
+                        if (b - 50.0).abs() > 0.5 || (c - 50.0).abs() > 0.5 || (g - 1.0).abs() > 0.02
+                        {
+                            let _ = apply_gamma_ramp(&disp.device_name, 50.0, 50.0, 1.0);
+                        }
+                    }
+                    return backend.set_color(&gpu.id, disp, color);
+                }
+                let _ = apply_gamma_ramp(
+                    &disp.device_name,
+                    color.brightness,
+                    color.contrast,
+                    color.gamma,
+                );
+                return backend.set_color(&gpu.id, disp, color);
+            }
+        }
+        apply_gamma_ramp(
+            &disp.device_name,
+            color.brightness,
+            color.contrast,
+            color.gamma,
+        )
     }
 
     pub fn displays_for_gpu<'a>(&'a self, gpu: &GpuAdapterInfo) -> Vec<&'a DisplayOutputInfo> {
@@ -767,17 +798,7 @@ impl AppState {
                         .find(|d| d.panel_key == disp_id || d.id == disp_id || d.device_name == disp_id)
                         .cloned()
                     {
-                        let _ = apply_gamma_ramp(
-                            &disp.device_name,
-                            color.brightness,
-                            color.contrast,
-                            color.gamma,
-                        );
-                        if let Some(gpu) = self.owner_gpu_for_display(&disp).cloned() {
-                            if let Some(backend) = self.backends.get(&gpu.vendor) {
-                                let _ = backend.set_color(&gpu.id, &disp, &color);
-                            }
-                        }
+                        let _ = self.apply_display_color(&disp, &color);
                     }
                     self.color_by_display.insert(disp_id, color);
                 }

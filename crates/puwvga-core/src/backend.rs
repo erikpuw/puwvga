@@ -25,6 +25,10 @@ pub trait GpuBackend: Send + Sync {
     fn enumerate_adapters(&self) -> Result<Vec<GpuAdapterInfo>, BackendError>;
 
     /// `display` carries the GDI name and CCD target id so backends address the exact output.
+    fn owns_display_lut(&self, _display: &DisplayOutputInfo) -> bool {
+        false
+    }
+
     fn get_color(
         &self,
         adapter: &GpuId,

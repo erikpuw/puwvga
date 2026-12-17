@@ -26,7 +26,7 @@
 | Tính năng | Làm gì |
 |---|---|
 | **Nhận diện GPU** | Tìm mọi GPU trên máy (máy bàn 1 VGA hoặc laptop iGPU + dGPU) và gán từng màn hình cho đúng GPU đang xuất hình. |
-| **Màu sắc** | Brightness, Contrast, Gamma qua Gamma Ramp của Windows, áp cho mọi hãng. Saturation và Hue qua driver: khối HueSat của Intel IGCL, Digital Vibrance của NVIDIA, `ADL2_Display_Color_Set` của AMD. Intel có thêm LACE (Dynamic Contrast Enhancement). |
+| **Màu sắc** | Trên Intel iGPU có 1D LUT, Brightness, Contrast và Gamma đi thẳng vào khối 1D LUT phần cứng của IGCL kèm cờ giữ cấu hình qua chuyển đổi nguồn, nên game chạy trên dGPU (Optimus) không làm reset màu. Với NVIDIA, AMD hoặc màn hình không có 1D LUT phần cứng, các mục này dùng Gamma Ramp của Windows. Saturation và Hue đi qua driver: khối HueSat của Intel IGCL, Digital Vibrance của NVIDIA, `ADL2_Display_Color_Set` của AMD. Intel có thêm LACE (Dynamic Contrast Enhancement). |
 | **Màu đi theo màn** | Cấu hình màu lưu theo định danh EDID của tấm nền, không theo GPU. Đổi MUX xong quay lại app thì màu được áp lại lên GPU mới. |
 | **Display Mode (MUX)** | Chọn Auto, Optimus hoặc NVIDIA GPU là chuyển ngay. App gửi lệnh thẳng tới service `NVDisplay.Container` của driver, giống nút Apply trong NVIDIA Control Panel, nên không cần NVIDIA App hay Control Panel. Không cần quyền admin. |
 | **Độ phân giải** | Đổi độ phân giải và tần số quét qua Windows CCD, tự hoàn tác sau 15 giây nếu chưa xác nhận. |
