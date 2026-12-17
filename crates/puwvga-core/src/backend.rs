@@ -1,6 +1,6 @@
 use crate::model::{
     ColorSettings, DisplayModeSettings, DisplayOutputInfo, GpuAdapterInfo, GpuId, SettingDescriptor,
-    SettingValue, SpanningConfig, Vendor,
+    SettingValue, SpanningConfig, Vendor, WireFormatCaps,
 };
 use thiserror::Error;
 
@@ -27,6 +27,14 @@ pub trait GpuBackend: Send + Sync {
     /// `display` carries the GDI name and CCD target id so backends address the exact output.
     fn owns_display_lut(&self, _display: &DisplayOutputInfo) -> bool {
         false
+    }
+
+    fn lace_available(&self, _display: &DisplayOutputInfo) -> bool {
+        false
+    }
+
+    fn supported_wire_formats(&self, _display: &DisplayOutputInfo) -> Option<WireFormatCaps> {
+        None
     }
 
     fn get_color(

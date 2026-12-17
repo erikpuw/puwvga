@@ -116,6 +116,13 @@ pub struct WireFormat {
     pub dynamic_range: DynamicRange,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WireFormatCaps {
+    pub depths: Vec<ColorDepth>,
+    pub formats: Vec<OutputColorFormat>,
+    pub dynamic_range_supported: bool,
+}
+
 impl Default for WireFormat {
     fn default() -> Self {
         Self {

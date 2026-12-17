@@ -570,6 +570,69 @@ pub type FnCtlPixelTransformationGetConfig =
 pub type FnCtlPixelTransformationSetConfig =
     unsafe extern "C" fn(CtlDisplayOutputHandle, *mut CtlPixtxPipeSetConfig) -> CtlResult;
 
+pub const CTL_WIRE_FORMAT_OPERATION_TYPE_GET: u32 = 0;
+pub const CTL_WIRE_FORMAT_OPERATION_TYPE_SET: u32 = 1;
+pub const CTL_WIRE_FORMAT_OPERATION_TYPE_RESTORE_DEFAULT: u32 = 2;
+
+pub const CTL_WIRE_FORMAT_COLOR_MODEL_RGB: u32 = 0;
+pub const CTL_WIRE_FORMAT_COLOR_MODEL_YCBCR_420: u32 = 1;
+pub const CTL_WIRE_FORMAT_COLOR_MODEL_YCBCR_422: u32 = 2;
+pub const CTL_WIRE_FORMAT_COLOR_MODEL_YCBCR_444: u32 = 3;
+
+pub const CTL_OUTPUT_BPC_FLAG_6BPC: u32 = 1 << 0;
+pub const CTL_OUTPUT_BPC_FLAG_8BPC: u32 = 1 << 1;
+pub const CTL_OUTPUT_BPC_FLAG_10BPC: u32 = 1 << 2;
+pub const CTL_OUTPUT_BPC_FLAG_12BPC: u32 = 1 << 3;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct CtlWireFormat {
+    pub size: u32,
+    pub version: u8,
+    pub _pad0: [u8; 3],
+    pub color_model: u32,
+    pub color_depth: u32,
+}
+
+impl Default for CtlWireFormat {
+    fn default() -> Self {
+        Self {
+            size: std::mem::size_of::<Self>() as u32,
+            version: 0,
+            _pad0: [0; 3],
+            color_model: 0,
+            color_depth: 0,
+        }
+    }
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct CtlGetSetWireFormatConfig {
+    pub size: u32,
+    pub version: u8,
+    pub _pad0: [u8; 3],
+    pub operation: u32,
+    pub supported_wire_format: [CtlWireFormat; 4],
+    pub wire_format: CtlWireFormat,
+}
+
+impl Default for CtlGetSetWireFormatConfig {
+    fn default() -> Self {
+        Self {
+            size: std::mem::size_of::<Self>() as u32,
+            version: 0,
+            _pad0: [0; 3],
+            operation: CTL_WIRE_FORMAT_OPERATION_TYPE_GET,
+            supported_wire_format: [CtlWireFormat::default(); 4],
+            wire_format: CtlWireFormat::default(),
+        }
+    }
+}
+
+pub type FnCtlGetSetWireFormat =
+    unsafe extern "C" fn(CtlDisplayOutputHandle, *mut CtlGetSetWireFormatConfig) -> CtlResult;
+
 pub fn format_igcl_driver_version(v: u64) -> String {
     let part1 = (v >> 48) & 0xFFFF;
     let part2 = (v >> 32) & 0xFFFF;
@@ -605,6 +668,8 @@ mod tests {
         assert_eq!(std::mem::size_of::<CtlPixtxBlockConfig>(), 144);
         assert_eq!(std::mem::size_of::<CtlPixtxPipeGetConfig>(), 272);
         assert_eq!(std::mem::size_of::<CtlPixtxPipeSetConfig>(), 32);
+        assert_eq!(std::mem::size_of::<CtlWireFormat>(), 16);
+        assert_eq!(std::mem::size_of::<CtlGetSetWireFormatConfig>(), 92);
         assert!(std::mem::size_of::<CtlDeviceAdapterProperties>() >= 260);
     }
 

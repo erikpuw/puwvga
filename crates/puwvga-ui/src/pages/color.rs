@@ -250,23 +250,35 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
     );
 
     if vendor == Vendor::Intel {
-        let mut lace = color.lace_enabled.unwrap_or(true);
+        let lace_ok = owner
+            .as_ref()
+            .and_then(|g| state.backends.get(&g.vendor))
+            .is_some_and(|b| b.lace_available(&disp));
+        let mut lace = color.lace_enabled.unwrap_or(false);
         setting_card_with_icon(
             ui,
             p,
             IconKind::Toggle,
             "Dynamic Contrast Enhancement (LACE)",
-            if is_vi {
-                "Tự cân bằng tương phản cục bộ"
+            if lace_ok {
+                if is_vi {
+                    "Tự cân bằng tương phản cục bộ"
+                } else {
+                    "Intel Local Adaptive Contrast Enhancement"
+                }
+            } else if is_vi {
+                "Tạm khóa khi đang dùng 1D LUT màu tùy chỉnh (đặt Brightness/Contrast/Gamma về mặc định để dùng LACE)"
             } else {
-                "Intel Local Adaptive Contrast Enhancement"
+                "Locked while custom Brightness/Contrast/Gamma 1D LUT is active"
             },
             None,
             |ui| {
-                if spring_toggle(ui, p, &mut lace).changed() {
-                    color.lace_enabled = Some(lace);
-                    changed = true;
-                }
+                ui.add_enabled_ui(lace_ok, |ui| {
+                    if spring_toggle(ui, p, &mut lace).changed() {
+                        color.lace_enabled = Some(lace);
+                        changed = true;
+                    }
+                });
             },
         );
     }
@@ -304,106 +316,151 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
         },
     );
 
+    let wf_caps = owner
+        .as_ref()
+        .and_then(|g| state.backends.get(&g.vendor))
+        .and_then(|b| b.supported_wire_formats(&disp));
     let prev_wf = color.wire_format;
+
+    let depth_label = |d: ColorDepth| match d {
+        ColorDepth::Bpc6 => "6 bpc",
+        ColorDepth::Bpc8 => "8 bpc",
+        ColorDepth::Bpc10 => "10 bpc",
+        ColorDepth::Bpc12 => "12 bpc",
+    };
+    let can_pick_depth = wf_caps.as_ref().is_some_and(|c| c.depths.len() > 1);
+    let depth_desc = if can_pick_depth {
+        if is_vi { "Độ sâu màu mỗi kênh (bpc)" } else { "Bits per color channel" }
+    } else if let Some(d) = wf_caps.as_ref().and_then(|c| c.depths.first().copied()) {
+        if is_vi {
+            match d {
+                ColorDepth::Bpc6 => "Màn hình chỉ hỗ trợ 6 bpc",
+                ColorDepth::Bpc8 => "Màn hình chỉ hỗ trợ 8 bpc",
+                ColorDepth::Bpc10 => "Màn hình chỉ hỗ trợ 10 bpc",
+                ColorDepth::Bpc12 => "Màn hình chỉ hỗ trợ 12 bpc",
+            }
+        } else {
+            match d {
+                ColorDepth::Bpc6 => "Panel supports 6 bpc only",
+                ColorDepth::Bpc8 => "Panel supports 8 bpc only",
+                ColorDepth::Bpc10 => "Panel supports 10 bpc only",
+                ColorDepth::Bpc12 => "Panel supports 12 bpc only",
+            }
+        }
+    } else if is_vi {
+        "Driver hiện tại chưa hỗ trợ đổi trực tiếp"
+    } else {
+        "Direct driver change not supported on this GPU"
+    };
     setting_card(
         ui,
         p,
         "Output Color Depth",
-        if is_vi {
-            "Độ sâu màu mỗi kênh (bpc)"
-        } else {
-            "Bits per color channel"
-        },
+        depth_desc,
         None,
         |ui| {
-            let depth_label = match color.wire_format.depth {
-                ColorDepth::Bpc6 => "6 bpc",
-                ColorDepth::Bpc8 => "8 bpc",
-                ColorDepth::Bpc10 => "10 bpc",
-                ColorDepth::Bpc12 => "12 bpc",
-            };
-            egui::ComboBox::from_id_salt("wf_depth")
-                .selected_text(depth_label)
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut color.wire_format.depth, ColorDepth::Bpc8, "8 bpc");
-                    ui.selectable_value(&mut color.wire_format.depth, ColorDepth::Bpc10, "10 bpc");
-                    ui.selectable_value(&mut color.wire_format.depth, ColorDepth::Bpc12, "12 bpc");
-                });
+            ui.add_enabled_ui(can_pick_depth, |ui| {
+                egui::ComboBox::from_id_salt("wf_depth")
+                    .selected_text(depth_label(color.wire_format.depth))
+                    .show_ui(ui, |ui| {
+                        if let Some(ref caps) = wf_caps {
+                            for &d in &caps.depths {
+                                ui.selectable_value(&mut color.wire_format.depth, d, depth_label(d));
+                            }
+                        }
+                    });
+            });
         },
     );
 
+    let fmt_label = |f: OutputColorFormat| match f {
+        OutputColorFormat::Rgb => "RGB",
+        OutputColorFormat::YCbCr444 => "YCbCr444",
+        OutputColorFormat::YCbCr422 => "YCbCr422",
+        OutputColorFormat::YCbCr420 => "YCbCr420",
+    };
+    let can_pick_fmt = wf_caps.as_ref().is_some_and(|c| c.formats.len() > 1);
+    let fmt_desc = if can_pick_fmt {
+        if is_vi { "Không gian màu xuất ra màn hình" } else { "Pixel format sent to display" }
+    } else if let Some(f) = wf_caps.as_ref().and_then(|c| c.formats.first().copied()) {
+        if is_vi {
+            match f {
+                OutputColorFormat::Rgb => "Màn hình chỉ hỗ trợ RGB",
+                OutputColorFormat::YCbCr444 => "Màn hình chỉ hỗ trợ YCbCr444",
+                OutputColorFormat::YCbCr422 => "Màn hình chỉ hỗ trợ YCbCr422",
+                OutputColorFormat::YCbCr420 => "Màn hình chỉ hỗ trợ YCbCr420",
+            }
+        } else {
+            match f {
+                OutputColorFormat::Rgb => "Panel supports RGB only",
+                OutputColorFormat::YCbCr444 => "Panel supports YCbCr444 only",
+                OutputColorFormat::YCbCr422 => "Panel supports YCbCr422 only",
+                OutputColorFormat::YCbCr420 => "Panel supports YCbCr420 only",
+            }
+        }
+    } else if is_vi {
+        "Driver hiện tại chưa hỗ trợ đổi trực tiếp"
+    } else {
+        "Direct driver change not supported on this GPU"
+    };
     setting_card(
         ui,
         p,
         "Output Color Format",
-        if is_vi {
-            "Không gian màu xuất ra màn hình"
-        } else {
-            "Pixel format sent to display"
-        },
+        fmt_desc,
         None,
         |ui| {
-            let fmt_label = match color.wire_format.format {
-                OutputColorFormat::Rgb => "RGB",
-                OutputColorFormat::YCbCr444 => "YCbCr444",
-                OutputColorFormat::YCbCr422 => "YCbCr422",
-                OutputColorFormat::YCbCr420 => "YCbCr420",
-            };
-            egui::ComboBox::from_id_salt("wf_fmt")
-                .selected_text(fmt_label)
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(
-                        &mut color.wire_format.format,
-                        OutputColorFormat::Rgb,
-                        "RGB",
-                    );
-                    ui.selectable_value(
-                        &mut color.wire_format.format,
-                        OutputColorFormat::YCbCr444,
-                        "YCbCr444",
-                    );
-                    ui.selectable_value(
-                        &mut color.wire_format.format,
-                        OutputColorFormat::YCbCr422,
-                        "YCbCr422",
-                    );
-                    ui.selectable_value(
-                        &mut color.wire_format.format,
-                        OutputColorFormat::YCbCr420,
-                        "YCbCr420",
-                    );
-                });
+            ui.add_enabled_ui(can_pick_fmt, |ui| {
+                egui::ComboBox::from_id_salt("wf_fmt")
+                    .selected_text(fmt_label(color.wire_format.format))
+                    .show_ui(ui, |ui| {
+                        if let Some(ref caps) = wf_caps {
+                            for &f in &caps.formats {
+                                ui.selectable_value(&mut color.wire_format.format, f, fmt_label(f));
+                            }
+                        }
+                    });
+            });
         },
     );
 
+    let can_pick_range = wf_caps.as_ref().is_some_and(|c| c.dynamic_range_supported);
     setting_card(
         ui,
         p,
         "Output Dynamic Range",
-        if is_vi {
-            "Full (0–255) cho màn hình PC, Limited (16–235) cho TV"
+        if can_pick_range {
+            if is_vi {
+                "Full (0–255) cho màn hình PC, Limited (16–235) cho TV"
+            } else {
+                "Full (0-255) for monitors, Limited (16-235) for TVs"
+            }
+        } else if is_vi {
+            "Cố định Full (0–255) trên màn hình hiện tại"
         } else {
-            "Full (0-255) for monitors, Limited (16-235) for TVs"
+            "Fixed to Full (0-255) on current display"
         },
         None,
         |ui| {
-            egui::ComboBox::from_id_salt("wf_range")
-                .selected_text(match color.wire_format.dynamic_range {
-                    DynamicRange::Full => "Full (0-255)",
-                    DynamicRange::Limited => "Limited (16-235)",
-                })
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(
-                        &mut color.wire_format.dynamic_range,
-                        DynamicRange::Full,
-                        "Full (0-255)",
-                    );
-                    ui.selectable_value(
-                        &mut color.wire_format.dynamic_range,
-                        DynamicRange::Limited,
-                        "Limited (16-235)",
-                    );
-                });
+            ui.add_enabled_ui(can_pick_range, |ui| {
+                egui::ComboBox::from_id_salt("wf_range")
+                    .selected_text(match color.wire_format.dynamic_range {
+                        DynamicRange::Full => "Full (0-255)",
+                        DynamicRange::Limited => "Limited (16-235)",
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(
+                            &mut color.wire_format.dynamic_range,
+                            DynamicRange::Full,
+                            "Full (0-255)",
+                        );
+                        ui.selectable_value(
+                            &mut color.wire_format.dynamic_range,
+                            DynamicRange::Limited,
+                            "Limited (16-235)",
+                        );
+                    });
+            });
         },
     );
 

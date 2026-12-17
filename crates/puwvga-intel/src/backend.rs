@@ -2,9 +2,9 @@ use crate::features::{self, IgclFeatureFns};
 use crate::igcl_abi::*;
 use libloading::Library;
 use puwvga_core::{
-    BackendError, ColorSettings, DisplayModeSettings, DisplayOutputInfo, GpuAdapterInfo, GpuBackend, GpuCapabilities,
-    GpuId, GpuRole, ScalingMode, SettingDescriptor, SettingValue, SpanningConfig,
-    SpanningLayout, Vendor,
+    BackendError, ColorDepth, ColorSettings, DisplayModeSettings, DisplayOutputInfo, GpuAdapterInfo,
+    GpuBackend, GpuCapabilities, GpuId, GpuRole, OutputColorFormat, ScalingMode, SettingDescriptor,
+    SettingValue, SpanningConfig, SpanningLayout, Vendor, WireFormatCaps,
 };
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -20,6 +20,7 @@ struct IntelRuntime {
     fn_set_lace: Option<FnCtlSetLaceConfig>,
     fn_pixtx_get: Option<FnCtlPixelTransformationGetConfig>,
     fn_pixtx_set: Option<FnCtlPixelTransformationSetConfig>,
+    fn_wire_format: Option<FnCtlGetSetWireFormat>,
     fn_scaling_get: Option<FnCtlScalingSettings>,
     fn_scaling_set: Option<FnCtlScalingSettings>,
     fn_retro_scaling: Option<FnCtlRetroScaling>,
@@ -127,6 +128,7 @@ impl IntelBackend {
             fn_sharpness_caps,
             fn_sharpness_get,
             fn_sharpness_set,
+            fn_wire_format,
         ) = unsafe {
             (
                 lib.get::<FnCtlScalingSettings>(b"ctlGetCurrentScaling\0").ok().map(|s| *s),
@@ -135,6 +137,7 @@ impl IntelBackend {
                 lib.get::<FnCtlSharpnessCaps>(b"ctlGetSharpnessCaps\0").ok().map(|s| *s),
                 lib.get::<FnCtlSharpnessSettings>(b"ctlGetCurrentSharpness\0").ok().map(|s| *s),
                 lib.get::<FnCtlSharpnessSettings>(b"ctlSetCurrentSharpness\0").ok().map(|s| *s),
+                lib.get::<FnCtlGetSetWireFormat>(b"ctlGetSetWireFormat\0").ok().map(|s| *s),
             )
         };
 
@@ -179,6 +182,7 @@ impl IntelBackend {
                 fn_set_lace,
                 fn_pixtx_get,
                 fn_pixtx_set,
+                fn_wire_format,
                 fn_scaling_get,
                 fn_scaling_set,
                 fn_retro_scaling,
@@ -259,36 +263,53 @@ impl IntelBackend {
 
     /// Applies pixel transformation blocks one at a time (`num_blocks = 1`) with
     /// `PERSIST_ACROSS_POWER_EVENTS`, falling back to `flags = 0` if persistence is rejected.
+    fn apply_pixtx_op(
+        set: FnCtlPixelTransformationSetConfig,
+        disp: CtlDisplayOutputHandle,
+        block: &mut CtlPixtxBlockConfig,
+        oper_type: u32,
+    ) -> CtlResult {
+        let try_set = |b: &mut CtlPixtxBlockConfig, flags: u32| -> CtlResult {
+            let mut pipe = CtlPixtxPipeSetConfig {
+                oper_type,
+                flags,
+                num_blocks: 1,
+                p_block_configs: b as *mut CtlPixtxBlockConfig,
+                ..Default::default()
+            };
+            unsafe { set(disp, &mut pipe) }
+        };
+        let mut st = try_set(
+            block,
+            CTL_PIXTX_PIPE_SET_CONFIG_FLAG_PERSIST_ACROSS_POWER_EVENTS,
+        );
+        if st != CTL_RESULT_SUCCESS {
+            st = try_set(block, 0);
+        }
+        st
+    }
+
     fn apply_pixtx_blocks(
         set: FnCtlPixelTransformationSetConfig,
         disp: CtlDisplayOutputHandle,
         blocks: &mut [CtlPixtxBlockConfig],
     ) -> CtlResult {
-        let try_set = |slice: &mut [CtlPixtxBlockConfig], flags: u32| -> CtlResult {
-            let mut pipe = CtlPixtxPipeSetConfig {
-                oper_type: CTL_PIXTX_CONFIG_OPER_TYPE_SET_CUSTOM,
-                flags,
-                num_blocks: slice.len() as u32,
-                p_block_configs: slice.as_mut_ptr(),
-                ..Default::default()
-            };
-            unsafe { set(disp, &mut pipe) }
-        };
-
         for b in blocks.iter_mut() {
-            let single = std::slice::from_mut(b);
-            let mut st = try_set(
-                single,
-                CTL_PIXTX_PIPE_SET_CONFIG_FLAG_PERSIST_ACROSS_POWER_EVENTS,
-            );
-            if st != CTL_RESULT_SUCCESS {
-                st = try_set(single, 0);
-            }
+            let st = Self::apply_pixtx_op(set, disp, b, CTL_PIXTX_CONFIG_OPER_TYPE_SET_CUSTOM);
             if st != CTL_RESULT_SUCCESS {
                 return st;
             }
         }
         CTL_RESULT_SUCCESS
+    }
+
+    fn query_wire_format(
+        rt: &IntelRuntime,
+        disp: CtlDisplayOutputHandle,
+    ) -> Option<CtlGetSetWireFormatConfig> {
+        let wf_fn = rt.fn_wire_format?;
+        let mut cfg = CtlGetSetWireFormatConfig::default();
+        (unsafe { wf_fn(disp, &mut cfg) } == CTL_RESULT_SUCCESS).then_some(cfg)
     }
 
     /// Finds the IGCL device and output whose Windows encoder id equals the CCD target id.
@@ -389,6 +410,47 @@ impl GpuBackend for IntelBackend {
         Self::gamma_lut_block(&blocks).is_some()
     }
 
+    fn lace_available(&self, display: &DisplayOutputInfo) -> bool {
+        let rt = self.runtime.lock().unwrap();
+        Self::display_target(&rt, display.target_id)
+            .and_then(|(_, disp)| Self::current_lace(&rt, disp))
+            .is_some()
+    }
+
+    fn supported_wire_formats(&self, display: &DisplayOutputInfo) -> Option<WireFormatCaps> {
+        let rt = self.runtime.lock().unwrap();
+        let (_, disp) = Self::display_target(&rt, display.target_id)?;
+        let cfg = Self::query_wire_format(&rt, disp)?;
+        let mut formats = Vec::new();
+        let mut depths = Vec::new();
+        let push_entry = |wf: CtlWireFormat, formats: &mut Vec<OutputColorFormat>, depths: &mut Vec<ColorDepth>| {
+            if wf.color_depth == 0 {
+                return;
+            }
+            if let Some(fmt) = wire_model_to_format(wf.color_model) {
+                if !formats.contains(&fmt) {
+                    formats.push(fmt);
+                }
+            }
+            for d in bpc_flags_to_depths(wf.color_depth) {
+                if !depths.contains(&d) {
+                    depths.push(d);
+                }
+            }
+        };
+        for wf in cfg.supported_wire_format {
+            push_entry(wf, &mut formats, &mut depths);
+        }
+        if formats.is_empty() || depths.is_empty() {
+            push_entry(cfg.wire_format, &mut formats, &mut depths);
+        }
+        (!formats.is_empty() && !depths.is_empty()).then_some(WireFormatCaps {
+            depths,
+            formats,
+            dynamic_range_supported: false,
+        })
+    }
+
     fn get_color(
         &self,
         _adapter: &GpuId,
@@ -409,6 +471,14 @@ impl GpuBackend for IntelBackend {
         if let Some(disp) = Self::display_target(&rt, display.target_id).map(|(_, d)| d) {
             if let Some(lace) = Self::current_lace(&rt, disp) {
                 color.lace_enabled = Some(lace.enabled);
+            }
+            if let Some(wf_cfg) = Self::query_wire_format(&rt, disp) {
+                if let Some(fmt) = wire_model_to_format(wf_cfg.wire_format.color_model) {
+                    color.wire_format.format = fmt;
+                }
+                if let Some(d) = bpc_flags_to_depths(wf_cfg.wire_format.color_depth).into_iter().next() {
+                    color.wire_format.depth = d;
+                }
             }
         }
         Ok(color)
@@ -435,37 +505,50 @@ impl GpuBackend for IntelBackend {
                 // Keep sample buffer alive across `apply_pixtx_blocks` since `p_sample_values` borrows it.
                 let mut _lut_samples: Vec<f64> = Vec::new();
 
+                let lut_is_neutral = (settings.brightness - 50.0).abs() < 0.01
+                    && (settings.contrast - 50.0).abs() < 0.01
+                    && (settings.gamma - 1.0).abs() < 0.005;
+
                 if let Some(mut lut_block) = Self::gamma_lut_block(&blocks) {
-                    let cap_lut = unsafe { lut_block.config.one_d_lut };
-                    let num_samples = if cap_lut.num_samples_per_channel == 0 {
-                        256
-                    } else {
-                        (cap_lut.num_samples_per_channel as usize).clamp(2, 8192)
-                    };
-                    let num_channels = if cap_lut.num_channels == 0 {
-                        3
-                    } else {
-                        (cap_lut.num_channels as usize).clamp(1, 3)
-                    };
-                    _lut_samples = build_1d_lut_samples(
-                        settings.brightness,
-                        settings.contrast,
-                        settings.gamma,
-                        num_samples,
-                        num_channels,
-                    );
-                    lut_block.config.one_d_lut = CtlPixtx1DLutConfig {
-                        size: std::mem::size_of::<CtlPixtx1DLutConfig>() as u32,
-                        version: 0,
-                        _pad0: [0; 3],
-                        sampling_type: CTL_PIXTX_LUT_SAMPLING_TYPE_UNIFORM,
-                        num_samples_per_channel: num_samples as u32,
-                        num_channels: num_channels as u32,
-                        _pad1: 0,
-                        p_sample_values: _lut_samples.as_mut_ptr(),
-                        p_sample_positions: std::ptr::null_mut(),
-                    };
-                    to_apply.push(lut_block);
+                    let restored = lut_is_neutral
+                        && Self::apply_pixtx_op(
+                            set,
+                            disp,
+                            &mut lut_block,
+                            CTL_PIXTX_CONFIG_OPER_TYPE_RESTORE_DEFAULT,
+                        ) == CTL_RESULT_SUCCESS;
+                    if !restored {
+                        let cap_lut = unsafe { lut_block.config.one_d_lut };
+                        let num_samples = if cap_lut.num_samples_per_channel == 0 {
+                            256
+                        } else {
+                            (cap_lut.num_samples_per_channel as usize).clamp(2, 8192)
+                        };
+                        let num_channels = if cap_lut.num_channels == 0 {
+                            3
+                        } else {
+                            (cap_lut.num_channels as usize).clamp(1, 3)
+                        };
+                        _lut_samples = build_1d_lut_samples(
+                            settings.brightness,
+                            settings.contrast,
+                            settings.gamma,
+                            num_samples,
+                            num_channels,
+                        );
+                        lut_block.config.one_d_lut = CtlPixtx1DLutConfig {
+                            size: std::mem::size_of::<CtlPixtx1DLutConfig>() as u32,
+                            version: 0,
+                            _pad0: [0; 3],
+                            sampling_type: CTL_PIXTX_LUT_SAMPLING_TYPE_UNIFORM,
+                            num_samples_per_channel: num_samples as u32,
+                            num_channels: num_channels as u32,
+                            _pad1: 0,
+                            p_sample_values: _lut_samples.as_mut_ptr(),
+                            p_sample_positions: std::ptr::null_mut(),
+                        };
+                        to_apply.push(lut_block);
+                    }
                 }
 
                 if let Some(mut mat_block) = Self::hue_sat_block(&blocks) {
@@ -479,6 +562,24 @@ impl GpuBackend for IntelBackend {
                         Self::apply_pixtx_blocks(set, disp, &mut to_apply),
                         "ctlPixelTransformationSetConfig",
                     )?;
+                }
+            }
+
+            if let (Some(wf_fn), Some(mut wf_cfg)) =
+                (rt.fn_wire_format, Self::query_wire_format(&rt, disp))
+            {
+                let target_model = format_to_wire_model(settings.wire_format.format);
+                let target_depth = depth_to_bpc_flag(settings.wire_format.depth);
+                let changed = wf_cfg.wire_format.color_model != target_model
+                    || (wf_cfg.wire_format.color_depth & target_depth) == 0;
+                let supported = wf_cfg.supported_wire_format.iter().any(|s| {
+                    s.color_model == target_model && (s.color_depth & target_depth) != 0
+                });
+                if changed && supported {
+                    wf_cfg.operation = CTL_WIRE_FORMAT_OPERATION_TYPE_SET;
+                    wf_cfg.wire_format.color_model = target_model;
+                    wf_cfg.wire_format.color_depth = target_depth;
+                    check(unsafe { wf_fn(disp, &mut wf_cfg) }, "ctlGetSetWireFormat")?;
                 }
             }
 
@@ -718,6 +819,51 @@ fn igcl_scaling(mode: ScalingMode) -> Option<u32> {
         ScalingMode::FullScreen => Some(CTL_SCALING_TYPE_FLAG_STRETCHED),
         ScalingMode::Center => Some(CTL_SCALING_TYPE_FLAG_CENTERED),
         ScalingMode::Integer => None,
+    }
+}
+
+fn wire_model_to_format(model: u32) -> Option<OutputColorFormat> {
+    match model {
+        CTL_WIRE_FORMAT_COLOR_MODEL_RGB => Some(OutputColorFormat::Rgb),
+        CTL_WIRE_FORMAT_COLOR_MODEL_YCBCR_420 => Some(OutputColorFormat::YCbCr420),
+        CTL_WIRE_FORMAT_COLOR_MODEL_YCBCR_422 => Some(OutputColorFormat::YCbCr422),
+        CTL_WIRE_FORMAT_COLOR_MODEL_YCBCR_444 => Some(OutputColorFormat::YCbCr444),
+        _ => None,
+    }
+}
+
+fn format_to_wire_model(fmt: OutputColorFormat) -> u32 {
+    match fmt {
+        OutputColorFormat::Rgb => CTL_WIRE_FORMAT_COLOR_MODEL_RGB,
+        OutputColorFormat::YCbCr420 => CTL_WIRE_FORMAT_COLOR_MODEL_YCBCR_420,
+        OutputColorFormat::YCbCr422 => CTL_WIRE_FORMAT_COLOR_MODEL_YCBCR_422,
+        OutputColorFormat::YCbCr444 => CTL_WIRE_FORMAT_COLOR_MODEL_YCBCR_444,
+    }
+}
+
+fn bpc_flags_to_depths(flags: u32) -> Vec<ColorDepth> {
+    let mut out = Vec::new();
+    if flags & CTL_OUTPUT_BPC_FLAG_6BPC != 0 {
+        out.push(ColorDepth::Bpc6);
+    }
+    if flags & CTL_OUTPUT_BPC_FLAG_8BPC != 0 {
+        out.push(ColorDepth::Bpc8);
+    }
+    if flags & CTL_OUTPUT_BPC_FLAG_10BPC != 0 {
+        out.push(ColorDepth::Bpc10);
+    }
+    if flags & CTL_OUTPUT_BPC_FLAG_12BPC != 0 {
+        out.push(ColorDepth::Bpc12);
+    }
+    out
+}
+
+fn depth_to_bpc_flag(depth: ColorDepth) -> u32 {
+    match depth {
+        ColorDepth::Bpc6 => CTL_OUTPUT_BPC_FLAG_6BPC,
+        ColorDepth::Bpc8 => CTL_OUTPUT_BPC_FLAG_8BPC,
+        ColorDepth::Bpc10 => CTL_OUTPUT_BPC_FLAG_10BPC,
+        ColorDepth::Bpc12 => CTL_OUTPUT_BPC_FLAG_12BPC,
     }
 }
 
@@ -1014,5 +1160,40 @@ mod tests {
         println!("Calling set_color for target_id={target_id}...");
         backend.set_color(&adapter, &disp, &color).expect("set_color");
         println!("set_color succeeded!");
+    }
+
+    #[test]
+    #[ignore]
+    fn probe_intel_wire_format() {
+        let Ok(backend) = IntelBackend::try_load() else {
+            return;
+        };
+        let rt = backend.runtime.lock().unwrap();
+        let Some(wf_fn) = rt.fn_wire_format else {
+            println!("No ctlGetSetWireFormat symbol");
+            return;
+        };
+        for &dev in &rt.device_handles {
+            let mut count = 0u32;
+            let _ = unsafe { (rt.fn_enum_displays)(dev, &mut count, std::ptr::null_mut()) };
+            let mut displays = vec![std::ptr::null_mut(); count as usize];
+            if count == 0
+                || unsafe { (rt.fn_enum_displays)(dev, &mut count, displays.as_mut_ptr()) }
+                    != CTL_RESULT_SUCCESS
+            {
+                continue;
+            }
+            for &disp in &displays {
+                let mut cfg = CtlGetSetWireFormatConfig::default();
+                let st = unsafe { wf_fn(disp, &mut cfg) };
+                println!(
+                    "wf st=0x{st:08x} cur=(model={}, depth=0x{:x})",
+                    cfg.wire_format.color_model, cfg.wire_format.color_depth
+                );
+                for (i, s) in cfg.supported_wire_format.iter().enumerate() {
+                    println!("  sup[{i}]=(size={}, model={}, depth=0x{:x})", s.size, s.color_model, s.color_depth);
+                }
+            }
+        }
     }
 }
