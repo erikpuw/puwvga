@@ -173,18 +173,24 @@ impl Default for CtlLaceConfig {
     }
 }
 
-/// Stack buffer holding `CtlLaceConfig` (size = 24) plus 40-byte trailing guard so `ControlLib.dll`
+/// Stack buffer holding `CtlLaceConfig` (size = 24) plus 40-byte trailing space so `ControlLib.dll`
 /// cannot overflow the stack frame if it accesses the 40-byte `ctl_lace_aggr_config_t` union.
+/// On x86_64, `ctl_lace_aggr_config_t::FixedAggressivenessLevelPercent` sits at offset 24.
 #[repr(C, align(8))]
 #[derive(Clone, Copy)]
 pub struct CtlLaceCallBuf {
     pub lace: CtlLaceConfig,
-    _guard: [u8; 40],
+    pub fixed_aggressiveness_percent: u8,
+    _guard: [u8; 39],
 }
 
 impl CtlLaceCallBuf {
     pub fn new(lace: CtlLaceConfig) -> Self {
-        Self { lace, _guard: [0u8; 40] }
+        Self {
+            fixed_aggressiveness_percent: lace.aggressiveness_percent,
+            lace,
+            _guard: [0u8; 39],
+        }
     }
 }
 
@@ -658,6 +664,7 @@ mod tests {
     fn igcl_abi_struct_sizes_are_valid() {
         assert_eq!(std::mem::size_of::<CtlInitArgs>(), 36);
         assert_eq!(std::mem::size_of::<CtlLaceConfig>(), 24);
+        assert_eq!(std::mem::offset_of!(CtlLaceCallBuf, fixed_aggressiveness_percent), 24);
         assert!(std::mem::size_of::<CtlLaceCallBuf>() >= 64);
         assert_eq!(std::mem::size_of::<CtlGetBrightness>(), 16);
         assert_eq!(std::mem::size_of::<CtlSetBrightness>(), 16);

@@ -208,7 +208,13 @@ impl IntelBackend {
             op_type_get: CTL_GET_OPERATION_FLAG_CURRENT,
             ..Default::default()
         });
-        (unsafe { get(disp, &mut buf.lace) } == CTL_RESULT_SUCCESS).then_some(buf.lace)
+        if unsafe { get(disp, &mut buf.lace) } != CTL_RESULT_SUCCESS {
+            return None;
+        }
+        if buf.lace.aggressiveness_percent == 0 && buf.fixed_aggressiveness_percent > 0 {
+            buf.lace.aggressiveness_percent = buf.fixed_aggressiveness_percent;
+        }
+        Some(buf.lace)
     }
 
     /// Queries all pixel transformation blocks supported by `disp`.
@@ -1070,6 +1076,19 @@ mod tests {
                 });
                 let st2 = unsafe { set_lace(disp, &mut t2.lace) };
                 println!("  set_lace(op=CUSTOM, trigger=FIXED, aggr=50) -> 0x{st2:08x}");
+
+                let mut verify_buf = CtlLaceCallBuf::new(CtlLaceConfig {
+                    op_type_get: CTL_GET_OPERATION_FLAG_CURRENT,
+                    ..Default::default()
+                });
+                let st_v = unsafe { get_lace(disp, &mut verify_buf.lace) };
+                println!(
+                    "  after CUSTOM get_lace st=0x{st_v:08x} enabled={} trigger={} aggr20={} aggr24={}",
+                    verify_buf.lace.enabled,
+                    verify_buf.lace.trigger,
+                    verify_buf.lace.aggressiveness_percent,
+                    verify_buf.fixed_aggressiveness_percent
+                );
 
                 // Restore original LACE state
                 let mut orig = CtlLaceCallBuf::new(CtlLaceConfig {
