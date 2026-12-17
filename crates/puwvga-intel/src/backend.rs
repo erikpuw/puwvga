@@ -200,8 +200,11 @@ impl IntelBackend {
 
     fn current_lace(rt: &IntelRuntime, disp: CtlDisplayOutputHandle) -> Option<CtlLaceConfig> {
         let get = rt.fn_get_lace?;
-        let mut lace = CtlLaceConfig { op_type_get: CTL_GET_OPERATION_FLAG_CURRENT, ..Default::default() };
-        (unsafe { get(disp, &mut lace) } == CTL_RESULT_SUCCESS).then_some(lace)
+        let mut buf = CtlLaceCallBuf::new(CtlLaceConfig {
+            op_type_get: CTL_GET_OPERATION_FLAG_CURRENT,
+            ..Default::default()
+        });
+        (unsafe { get(disp, &mut buf.lace) } == CTL_RESULT_SUCCESS).then_some(buf.lace)
     }
 
     /// Queries all pixel transformation blocks supported by `disp`.
@@ -254,8 +257,8 @@ impl IntelBackend {
             .map(Self::normalize_block)
     }
 
-    /// Applies pixel transformation blocks with `PERSIST_ACROSS_POWER_EVENTS`, falling back to
-    /// non-persistent flags or per-block writes if the driver rejects either.
+    /// Applies pixel transformation blocks one at a time (`num_blocks = 1`) with
+    /// `PERSIST_ACROSS_POWER_EVENTS`, falling back to `flags = 0` if persistence is rejected.
     fn apply_pixtx_blocks(
         set: FnCtlPixelTransformationSetConfig,
         disp: CtlDisplayOutputHandle,
@@ -272,27 +275,20 @@ impl IntelBackend {
             unsafe { set(disp, &mut pipe) }
         };
 
-        let mut st = try_set(blocks, CTL_PIXTX_PIPE_SET_CONFIG_FLAG_PERSIST_ACROSS_POWER_EVENTS);
-        if st != CTL_RESULT_SUCCESS {
-            st = try_set(blocks, 0);
-        }
-        if st != CTL_RESULT_SUCCESS && blocks.len() > 1 {
-            for b in blocks.iter_mut() {
-                let single = std::slice::from_mut(b);
-                let mut one = try_set(
-                    single,
-                    CTL_PIXTX_PIPE_SET_CONFIG_FLAG_PERSIST_ACROSS_POWER_EVENTS,
-                );
-                if one != CTL_RESULT_SUCCESS {
-                    one = try_set(single, 0);
-                }
-                if one != CTL_RESULT_SUCCESS {
-                    return one;
-                }
+        for b in blocks.iter_mut() {
+            let single = std::slice::from_mut(b);
+            let mut st = try_set(
+                single,
+                CTL_PIXTX_PIPE_SET_CONFIG_FLAG_PERSIST_ACROSS_POWER_EVENTS,
+            );
+            if st != CTL_RESULT_SUCCESS {
+                st = try_set(single, 0);
             }
-            return CTL_RESULT_SUCCESS;
+            if st != CTL_RESULT_SUCCESS {
+                return st;
+            }
         }
-        st
+        CTL_RESULT_SUCCESS
     }
 
     /// Finds the IGCL device and output whose Windows encoder id equals the CCD target id.
@@ -490,16 +486,16 @@ impl GpuBackend for IntelBackend {
                 (rt.fn_set_lace, settings.lace_enabled, Self::current_lace(&rt, disp))
             {
                 if current.enabled != enabled {
-                    let mut lace_default = CtlLaceConfig {
+                    let mut lace_default = CtlLaceCallBuf::new(CtlLaceConfig {
                         enabled,
                         op_type_set: CTL_SET_OPERATION_DEFAULT,
                         trigger: current.trigger,
                         aggressiveness_percent: current.aggressiveness_percent,
                         ..Default::default()
-                    };
-                    let mut st = unsafe { set_lace(disp, &mut lace_default) };
+                    });
+                    let mut st = unsafe { set_lace(disp, &mut lace_default.lace) };
                     if st != CTL_RESULT_SUCCESS {
-                        let mut lace_custom = CtlLaceConfig {
+                        let mut lace_custom = CtlLaceCallBuf::new(CtlLaceConfig {
                             enabled,
                             op_type_set: CTL_SET_OPERATION_CUSTOM,
                             trigger: CTL_LACE_TRIGGER_FLAG_FIXED_AGGRESSIVENESS,
@@ -509,8 +505,8 @@ impl GpuBackend for IntelBackend {
                                 50
                             },
                             ..Default::default()
-                        };
-                        st = unsafe { set_lace(disp, &mut lace_custom) };
+                        });
+                        st = unsafe { set_lace(disp, &mut lace_custom.lace) };
                     }
                     check(st, "ctlSetLACEConfig")?;
                 }
@@ -906,11 +902,12 @@ mod tests {
                 continue;
             }
             for &disp in &displays {
-                let mut cur = CtlLaceConfig {
+                let mut cur_buf = CtlLaceCallBuf::new(CtlLaceConfig {
                     op_type_get: CTL_GET_OPERATION_FLAG_CURRENT,
                     ..Default::default()
-                };
-                let st_get = unsafe { get_lace(disp, &mut cur) };
+                });
+                let st_get = unsafe { get_lace(disp, &mut cur_buf.lace) };
+                let cur = cur_buf.lace;
                 println!(
                     "get_lace st=0x{st_get:08x} enabled={} op_set={} trigger={} aggr={}",
                     cur.enabled, cur.op_type_set, cur.trigger, cur.aggressiveness_percent
@@ -918,17 +915,17 @@ mod tests {
                 if st_get != CTL_RESULT_SUCCESS {
                     continue;
                 }
-                let mut t1 = CtlLaceConfig {
+                let mut t1 = CtlLaceCallBuf::new(CtlLaceConfig {
                     enabled: !cur.enabled,
                     op_type_set: 0, // CTL_SET_OPERATION_DEFAULT
                     trigger: cur.trigger,
                     aggressiveness_percent: cur.aggressiveness_percent,
                     ..Default::default()
-                };
-                let st1 = unsafe { set_lace(disp, &mut t1) };
+                });
+                let st1 = unsafe { set_lace(disp, &mut t1.lace) };
                 println!("  set_lace(op=DEFAULT, trigger=cur, aggr=cur) -> 0x{st1:08x}");
 
-                let mut t2 = CtlLaceConfig {
+                let mut t2 = CtlLaceCallBuf::new(CtlLaceConfig {
                     enabled: !cur.enabled,
                     op_type_set: CTL_SET_OPERATION_CUSTOM,
                     trigger: CTL_LACE_TRIGGER_FLAG_FIXED_AGGRESSIVENESS,
@@ -938,21 +935,84 @@ mod tests {
                         50
                     },
                     ..Default::default()
-                };
-                let st2 = unsafe { set_lace(disp, &mut t2) };
+                });
+                let st2 = unsafe { set_lace(disp, &mut t2.lace) };
                 println!("  set_lace(op=CUSTOM, trigger=FIXED, aggr=50) -> 0x{st2:08x}");
 
                 // Restore original LACE state
-                let mut orig = CtlLaceConfig {
+                let mut orig = CtlLaceCallBuf::new(CtlLaceConfig {
                     enabled: cur.enabled,
                     op_type_set: if st1 == CTL_RESULT_SUCCESS { 0 } else { CTL_SET_OPERATION_CUSTOM },
                     trigger: cur.trigger,
                     aggressiveness_percent: cur.aggressiveness_percent,
                     ..Default::default()
-                };
-                let st_r = unsafe { set_lace(disp, &mut orig) };
+                });
+                let st_r = unsafe { set_lace(disp, &mut orig.lace) };
                 println!("  restore_lace -> 0x{st_r:08x}");
             }
         }
+    }
+
+    #[test]
+    #[ignore]
+    fn test_live_set_color_roundtrip() {
+        let Ok(backend) = IntelBackend::try_load() else {
+            return;
+        };
+        let target_id = {
+            let rt = backend.runtime.lock().unwrap();
+            let get_props = rt.fn_get_display_props.expect("fn_get_display_props");
+            rt.device_handles.iter().find_map(|&dev| {
+                let mut count = 0u32;
+                let _ = unsafe { (rt.fn_enum_displays)(dev, &mut count, std::ptr::null_mut()) };
+                let mut displays = vec![std::ptr::null_mut(); count as usize];
+                if count == 0
+                    || unsafe { (rt.fn_enum_displays)(dev, &mut count, displays.as_mut_ptr()) }
+                        != CTL_RESULT_SUCCESS
+                {
+                    return None;
+                }
+                displays.into_iter().find_map(|disp| {
+                    if IntelBackend::pixtx_blocks(&rt, disp).is_empty() {
+                        return None;
+                    }
+                    let mut props = CtlDisplayProperties::default();
+                    (unsafe { get_props(disp, &mut props) } == CTL_RESULT_SUCCESS)
+                        .then_some(props.os_display_encoder_id as u32)
+                })
+            })
+        };
+        let Some(target_id) = target_id else {
+            println!("No Intel display with pixtx blocks");
+            return;
+        };
+        let disp = DisplayOutputInfo {
+            id: format!("intel:{target_id}"),
+            device_name: r"\\.\DISPLAY1".into(),
+            target_id,
+            panel_key: "TEST".into(),
+            friendly_name: "Test".into(),
+            adapter_luid_low: 0,
+            adapter_luid_high: 0,
+            width: 1920,
+            height: 1080,
+            refresh_hz: 60,
+            bits_per_color: 8,
+            hdr_active: false,
+            is_primary: true,
+        };
+        let color = ColorSettings {
+            brightness: 44.0,
+            contrast: 53.0,
+            gamma: 1.2,
+            vibrance_or_saturation: 55.0,
+            hue: 0.0,
+            lace_enabled: None,
+            ..Default::default()
+        };
+        let adapter = GpuId("intel:0".into());
+        println!("Calling set_color for target_id={target_id}...");
+        backend.set_color(&adapter, &disp, &color).expect("set_color");
+        println!("set_color succeeded!");
     }
 }

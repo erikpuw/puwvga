@@ -173,6 +173,21 @@ impl Default for CtlLaceConfig {
     }
 }
 
+/// Stack buffer holding `CtlLaceConfig` (size = 24) plus 40-byte trailing guard so `ControlLib.dll`
+/// cannot overflow the stack frame if it accesses the 40-byte `ctl_lace_aggr_config_t` union.
+#[repr(C, align(8))]
+#[derive(Clone, Copy)]
+pub struct CtlLaceCallBuf {
+    pub lace: CtlLaceConfig,
+    _guard: [u8; 40],
+}
+
+impl CtlLaceCallBuf {
+    pub fn new(lace: CtlLaceConfig) -> Self {
+        Self { lace, _guard: [0u8; 40] }
+    }
+}
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct CtlPixtxMatrixConfig {
@@ -579,6 +594,8 @@ mod tests {
     #[test]
     fn igcl_abi_struct_sizes_are_valid() {
         assert_eq!(std::mem::size_of::<CtlInitArgs>(), 36);
+        assert_eq!(std::mem::size_of::<CtlLaceConfig>(), 24);
+        assert!(std::mem::size_of::<CtlLaceCallBuf>() >= 64);
         assert_eq!(std::mem::size_of::<CtlGetBrightness>(), 16);
         assert_eq!(std::mem::size_of::<CtlSetBrightness>(), 16);
         assert_eq!(std::mem::size_of::<CtlPixtx1DLutConfig>(), 40);
