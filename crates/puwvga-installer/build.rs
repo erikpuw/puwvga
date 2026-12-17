@@ -45,12 +45,18 @@ fn main() {
     let workspace_root = manifest_dir.parent().unwrap().parent().unwrap();
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
 
+    let target_root = env::var("CARGO_TARGET_DIR")
+        .map(PathBuf::from)
+        .ok()
+        .or_else(|| out_dir.ancestors().nth(4).map(PathBuf::from))
+        .unwrap_or_else(|| workspace_root.join("target"));
+    let release_exe = target_root.join("release").join("puwvga.exe");
+
     println!("cargo:rerun-if-changed=puwvga-setup.rc");
     println!("cargo:rerun-if-changed=../../assets/puwvga.ico");
-    println!("cargo:rerun-if-changed=../../target/release/puwvga.exe");
+    println!("cargo:rerun-if-changed={}", release_exe.display());
 
     // 1. Compress target/release/puwvga.exe into OUT_DIR/puwvga_payload.gz (or empty placeholder for debug/test builds)
-    let release_exe = workspace_root.join("target").join("release").join("puwvga.exe");
     let payload_path = out_dir.join("puwvga_payload.gz");
     let mut encoder = GzEncoder::new(
         File::create(&payload_path).expect("failed to create payload file"),
