@@ -412,9 +412,7 @@ impl GpuBackend for IntelBackend {
 
     fn lace_available(&self, display: &DisplayOutputInfo) -> bool {
         let rt = self.runtime.lock().unwrap();
-        Self::display_target(&rt, display.target_id)
-            .and_then(|(_, disp)| Self::current_lace(&rt, disp))
-            .is_some()
+        rt.fn_set_lace.is_some() && Self::display_target(&rt, display.target_id).is_some()
     }
 
     fn supported_wire_formats(&self, display: &DisplayOutputInfo) -> Option<WireFormatCaps> {
@@ -583,32 +581,20 @@ impl GpuBackend for IntelBackend {
                 }
             }
 
-            if let (Some(set_lace), Some(enabled), Some(current)) =
-                (rt.fn_set_lace, settings.lace_enabled, Self::current_lace(&rt, disp))
-            {
-                if current.enabled != enabled {
-                    let mut lace_default = CtlLaceCallBuf::new(CtlLaceConfig {
+            if let (Some(set_lace), Some(enabled)) = (rt.fn_set_lace, settings.lace_enabled) {
+                let current = Self::current_lace(&rt, disp);
+                if current.map(|l| l.enabled) != Some(enabled) {
+                    let mut lace_custom = CtlLaceCallBuf::new(CtlLaceConfig {
                         enabled,
-                        op_type_set: CTL_SET_OPERATION_DEFAULT,
-                        trigger: current.trigger,
-                        aggressiveness_percent: current.aggressiveness_percent,
+                        op_type_set: CTL_SET_OPERATION_CUSTOM,
+                        trigger: CTL_LACE_TRIGGER_FLAG_FIXED_AGGRESSIVENESS,
+                        aggressiveness_percent: current
+                            .map(|l| l.aggressiveness_percent)
+                            .filter(|&a| a > 0)
+                            .unwrap_or(50),
                         ..Default::default()
                     });
-                    let mut st = unsafe { set_lace(disp, &mut lace_default.lace) };
-                    if st != CTL_RESULT_SUCCESS {
-                        let mut lace_custom = CtlLaceCallBuf::new(CtlLaceConfig {
-                            enabled,
-                            op_type_set: CTL_SET_OPERATION_CUSTOM,
-                            trigger: CTL_LACE_TRIGGER_FLAG_FIXED_AGGRESSIVENESS,
-                            aggressiveness_percent: if current.aggressiveness_percent > 0 {
-                                current.aggressiveness_percent
-                            } else {
-                                50
-                            },
-                            ..Default::default()
-                        });
-                        st = unsafe { set_lace(disp, &mut lace_custom.lace) };
-                    }
+                    let st = unsafe { set_lace(disp, &mut lace_custom.lace) };
                     check(st, "ctlSetLACEConfig")?;
                 }
             }

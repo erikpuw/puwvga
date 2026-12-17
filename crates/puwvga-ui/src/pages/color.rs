@@ -267,9 +267,9 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
                     "Intel Local Adaptive Contrast Enhancement"
                 }
             } else if is_vi {
-                "Tạm khóa khi đang dùng 1D LUT màu tùy chỉnh (đặt Brightness/Contrast/Gamma về mặc định để dùng LACE)"
+                "Màn hình hiện tại không hỗ trợ LACE"
             } else {
-                "Locked while custom Brightness/Contrast/Gamma 1D LUT is active"
+                "LACE is not supported on this display"
             },
             None,
             |ui| {
