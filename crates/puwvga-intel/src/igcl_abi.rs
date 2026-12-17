@@ -325,6 +325,7 @@ impl Default for CtlPixtxPipeSetConfig {
 }
 
 pub const CTL_GET_OPERATION_FLAG_CURRENT: u32 = 1 << 0;
+pub const CTL_SET_OPERATION_DEFAULT: u32 = 0;
 pub const CTL_SET_OPERATION_CUSTOM: u32 = 1;
 pub const CTL_LACE_TRIGGER_FLAG_FIXED_AGGRESSIVENESS: u32 = 1 << 1;
 pub const CTL_PIXTX_BLOCK_TYPE_1D_LUT: u32 = 1;

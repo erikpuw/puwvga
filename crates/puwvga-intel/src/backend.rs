@@ -433,22 +433,6 @@ impl GpuBackend for IntelBackend {
                     Err(BackendError::DriverError { code: st as i32, message: format!("{call} failed") })
                 }
             };
-            if let (Some(set_lace), Some(enabled)) = (rt.fn_set_lace, settings.lace_enabled) {
-                let current = Self::current_lace(&rt, disp);
-                if current.map(|l| l.enabled) != Some(enabled) {
-                    let mut lace = CtlLaceConfig {
-                        enabled,
-                        op_type_set: CTL_SET_OPERATION_CUSTOM,
-                        trigger: CTL_LACE_TRIGGER_FLAG_FIXED_AGGRESSIVENESS,
-                        aggressiveness_percent: current
-                            .map(|l| l.aggressiveness_percent)
-                            .filter(|&a| a > 0)
-                            .unwrap_or(50),
-                        ..Default::default()
-                    };
-                    check(unsafe { set_lace(disp, &mut lace) }, "ctlSetLACEConfig")?;
-                }
-            }
             if let Some(set) = rt.fn_pixtx_set {
                 let blocks = Self::pixtx_blocks(&rt, disp);
                 let mut to_apply = Vec::new();
@@ -499,6 +483,36 @@ impl GpuBackend for IntelBackend {
                         Self::apply_pixtx_blocks(set, disp, &mut to_apply),
                         "ctlPixelTransformationSetConfig",
                     )?;
+                }
+            }
+
+            if let (Some(set_lace), Some(enabled), Some(current)) =
+                (rt.fn_set_lace, settings.lace_enabled, Self::current_lace(&rt, disp))
+            {
+                if current.enabled != enabled {
+                    let mut lace_default = CtlLaceConfig {
+                        enabled,
+                        op_type_set: CTL_SET_OPERATION_DEFAULT,
+                        trigger: current.trigger,
+                        aggressiveness_percent: current.aggressiveness_percent,
+                        ..Default::default()
+                    };
+                    let mut st = unsafe { set_lace(disp, &mut lace_default) };
+                    if st != CTL_RESULT_SUCCESS {
+                        let mut lace_custom = CtlLaceConfig {
+                            enabled,
+                            op_type_set: CTL_SET_OPERATION_CUSTOM,
+                            trigger: CTL_LACE_TRIGGER_FLAG_FIXED_AGGRESSIVENESS,
+                            aggressiveness_percent: if current.aggressiveness_percent > 0 {
+                                current.aggressiveness_percent
+                            } else {
+                                50
+                            },
+                            ..Default::default()
+                        };
+                        st = unsafe { set_lace(disp, &mut lace_custom) };
+                    }
+                    check(st, "ctlSetLACEConfig")?;
                 }
             }
         }
@@ -866,6 +880,78 @@ mod tests {
                         assert_eq!(restore_st, CTL_RESULT_SUCCESS);
                     }
                 }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore]
+    fn probe_intel_lace() {
+        let Ok(backend) = IntelBackend::try_load() else {
+            return;
+        };
+        let rt = backend.runtime.lock().unwrap();
+        let (Some(get_lace), Some(set_lace)) = (rt.fn_get_lace, rt.fn_set_lace) else {
+            println!("No LACE fns");
+            return;
+        };
+        for &dev in &rt.device_handles {
+            let mut count = 0u32;
+            let _ = unsafe { (rt.fn_enum_displays)(dev, &mut count, std::ptr::null_mut()) };
+            let mut displays = vec![std::ptr::null_mut(); count as usize];
+            if count == 0
+                || unsafe { (rt.fn_enum_displays)(dev, &mut count, displays.as_mut_ptr()) }
+                    != CTL_RESULT_SUCCESS
+            {
+                continue;
+            }
+            for &disp in &displays {
+                let mut cur = CtlLaceConfig {
+                    op_type_get: CTL_GET_OPERATION_FLAG_CURRENT,
+                    ..Default::default()
+                };
+                let st_get = unsafe { get_lace(disp, &mut cur) };
+                println!(
+                    "get_lace st=0x{st_get:08x} enabled={} op_set={} trigger={} aggr={}",
+                    cur.enabled, cur.op_type_set, cur.trigger, cur.aggressiveness_percent
+                );
+                if st_get != CTL_RESULT_SUCCESS {
+                    continue;
+                }
+                let mut t1 = CtlLaceConfig {
+                    enabled: !cur.enabled,
+                    op_type_set: 0, // CTL_SET_OPERATION_DEFAULT
+                    trigger: cur.trigger,
+                    aggressiveness_percent: cur.aggressiveness_percent,
+                    ..Default::default()
+                };
+                let st1 = unsafe { set_lace(disp, &mut t1) };
+                println!("  set_lace(op=DEFAULT, trigger=cur, aggr=cur) -> 0x{st1:08x}");
+
+                let mut t2 = CtlLaceConfig {
+                    enabled: !cur.enabled,
+                    op_type_set: CTL_SET_OPERATION_CUSTOM,
+                    trigger: CTL_LACE_TRIGGER_FLAG_FIXED_AGGRESSIVENESS,
+                    aggressiveness_percent: if cur.aggressiveness_percent > 0 {
+                        cur.aggressiveness_percent
+                    } else {
+                        50
+                    },
+                    ..Default::default()
+                };
+                let st2 = unsafe { set_lace(disp, &mut t2) };
+                println!("  set_lace(op=CUSTOM, trigger=FIXED, aggr=50) -> 0x{st2:08x}");
+
+                // Restore original LACE state
+                let mut orig = CtlLaceConfig {
+                    enabled: cur.enabled,
+                    op_type_set: if st1 == CTL_RESULT_SUCCESS { 0 } else { CTL_SET_OPERATION_CUSTOM },
+                    trigger: cur.trigger,
+                    aggressiveness_percent: cur.aggressiveness_percent,
+                    ..Default::default()
+                };
+                let st_r = unsafe { set_lace(disp, &mut orig) };
+                println!("  restore_lace -> 0x{st_r:08x}");
             }
         }
     }
