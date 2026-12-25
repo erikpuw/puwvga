@@ -160,15 +160,11 @@ fn done_is_active(gpu: &GpuId, active: Option<&GpuAdapterInfo>) -> bool {
 }
 
 fn gfx_ok_message(op: &GfxOp, lang: Language) -> &'static str {
-    let vi = lang == Language::Vi;
     match op {
         GfxOp::Load => "",
-        GfxOp::Set3d(..) if vi => "Đã áp dụng & lưu cấu hình 3D",
-        GfxOp::Set3d(..) => "Applied & saved 3D setting",
-        GfxOp::SetVideo(..) if vi => "Đã áp dụng & lưu cấu hình Video",
-        GfxOp::SetVideo(..) => "Applied & saved video setting",
-        GfxOp::Restore3d if vi => "Đã khôi phục mặc định 3D",
-        GfxOp::Restore3d => "3D defaults restored",
+        GfxOp::Set3d(..) => lang.pick("Đã áp dụng & lưu cấu hình 3D", "Applied & saved 3D setting"),
+        GfxOp::SetVideo(..) => lang.pick("Đã áp dụng & lưu cấu hình Video", "Applied & saved video setting"),
+        GfxOp::Restore3d => lang.pick("Đã khôi phục mặc định 3D", "3D defaults restored"),
     }
 }
 
@@ -239,21 +235,25 @@ impl AppState {
 
     pub fn set_startup_task(&mut self, enabled: bool) {
         let Ok(exe) = std::env::current_exe() else {
-            self.set_toast("Không xác định được đường dẫn puwvga.exe");
+            self.set_toast(self.language.pick(
+                "Không xác định được đường dẫn puwvga.exe",
+                "Could not find the path of puwvga.exe",
+            ));
             return;
         };
         match set_apply_on_startup(enabled, &exe) {
             Ok(()) => {
                 self.startup_task_enabled = enabled;
-                let msg = match (self.language, enabled) {
-                    (Language::Vi, true) => {
-                        "Đã bật tự áp màu cùng Windows (Task Scheduler: Logon & Unlock)"
-                    }
-                    (Language::Vi, false) => "Đã tắt tự áp màu khi khởi động Windows",
-                    (Language::En, true) => {
-                        "Enabled auto-apply with Windows (Task Scheduler: Logon & Unlock)"
-                    }
-                    (Language::En, false) => "Disabled auto-apply on Windows startup",
+                let msg = if enabled {
+                    self.language.pick(
+                        "Đã bật tự áp màu cùng Windows (Task Scheduler: Logon & Unlock)",
+                        "Enabled auto-apply with Windows (Task Scheduler: Logon & Unlock)",
+                    )
+                } else {
+                    self.language.pick(
+                        "Đã tắt tự áp màu khi khởi động Windows",
+                        "Disabled auto-apply on Windows startup",
+                    )
                 };
                 self.set_toast(msg);
             }
@@ -301,7 +301,7 @@ impl AppState {
             self.mux_mode = Some(mode);
             self.mux_refresh_at = Some(Instant::now() + Duration::from_secs(2));
         }
-        let msg = if self.language == Language::Vi { "Đã chuyển Display Mode" } else { "Display Mode switched" };
+        let msg = self.language.pick("Đã chuyển Display Mode", "Display Mode switched");
         self.handle_backend_result(res, msg);
         true
     }
@@ -545,11 +545,7 @@ impl AppState {
             let live = self.read_display_settings(disp);
             self.display_settings_by_id.insert(disp.id.clone(), live);
         }
-        let msg = if self.language == Language::Vi {
-            "Đã áp dụng thiết lập hiển thị"
-        } else {
-            "Display settings applied"
-        };
+        let msg = self.language.pick("Đã áp dụng thiết lập hiển thị", "Display settings applied");
         self.handle_backend_result(res, msg);
     }
 
@@ -654,7 +650,8 @@ impl AppState {
             Ok(()) => self.set_toast(ok_msg),
             Err(BackendError::AccessDenied(what)) => {
                 self.needs_admin_banner = true;
-                self.set_toast(format!("Cần quyền Administrator: {what}"));
+                let msg = self.language.pick("Cần quyền Administrator", "Administrator rights needed");
+                self.set_toast(format!("{msg}: {what}"));
             }
             Err(e) => self.set_toast(format!("{e}")),
         }
@@ -696,7 +693,10 @@ impl AppState {
             }
             self.handle_backend_result(
                 res,
-                "Đã bật ghép màn hình (tự hoàn tác sau 15s nếu chưa xác nhận)",
+                self.language.pick(
+                    "Đã bật ghép màn hình (tự hoàn tác sau 15s nếu chưa xác nhận)",
+                    "Display spanning on (reverts in 15s unless confirmed)",
+                ),
             );
         }
     }
@@ -713,10 +713,7 @@ impl AppState {
 
     pub fn keep_pending(&mut self) {
         self.pending_revert = None;
-        self.set_toast(match self.language {
-            Language::Vi => "Đã giữ cấu hình hiển thị mới",
-            Language::En => "Display configuration kept",
-        });
+        self.set_toast(self.language.pick("Đã giữ cấu hình hiển thị mới", "Display configuration kept"));
     }
 
     pub fn revert_pending(&mut self) {
@@ -744,10 +741,10 @@ impl AppState {
                 }
             }
         }
-        self.set_toast(match self.language {
-            Language::Vi => "Đã hoàn tác về cấu hình hiển thị trước đó",
-            Language::En => "Reverted to previous display configuration",
-        });
+        self.set_toast(self.language.pick(
+            "Đã hoàn tác về cấu hình hiển thị trước đó",
+            "Reverted to previous display configuration",
+        ));
     }
 
     fn current_preset_bundle(&self) -> PresetBundle {
@@ -763,10 +760,10 @@ impl AppState {
 
     /// Automatically persists current settings to `puwvga.presets.json` whenever any control changes.
     pub fn edition_label(&self) -> &'static str {
-        match (self.portable, self.language == Language::Vi) {
-            (true, _) => "Portable",
-            (false, true) => "Bản cài đặt",
-            (false, false) => "Installed",
+        if self.portable {
+            "Portable"
+        } else {
+            self.language.pick("Bản cài đặt", "Installed")
         }
     }
 
@@ -778,8 +775,14 @@ impl AppState {
     pub fn save_preset(&mut self) {
         let bundle = self.current_preset_bundle();
         match PresetStore::save(&self.preset_path, &bundle) {
-            Ok(()) => self.set_toast(format!("Đã lưu {}", self.preset_path.display())),
-            Err(e) => self.set_toast(format!("Lỗi lưu preset: {e}")),
+            Ok(()) => {
+                let msg = self.language.pick("Đã lưu", "Saved");
+                self.set_toast(format!("{msg}: {}", self.preset_path.display()));
+            }
+            Err(e) => {
+                let msg = self.language.pick("Lỗi lưu preset", "Could not save the preset");
+                self.set_toast(format!("{msg}: {e}"));
+            }
         }
     }
 
@@ -804,12 +807,14 @@ impl AppState {
                 }
                 self.push_saved_graphics_settings();
                 self.reload_active_graphics_settings();
-                self.set_toast(match self.language {
-                    Language::Vi => "Đã áp dụng Preset từ file JSON",
-                    Language::En => "Applied Preset from JSON file",
-                });
+                self.set_toast(
+                    self.language.pick("Đã áp dụng Preset từ file JSON", "Applied Preset from JSON file"),
+                );
             }
-            Err(e) => self.set_toast(format!("Chưa có file preset: {e}")),
+            Err(e) => {
+                let msg = self.language.pick("Chưa có file preset", "No preset file yet");
+                self.set_toast(format!("{msg}: {e}"));
+            }
         }
     }
 }

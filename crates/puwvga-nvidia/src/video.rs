@@ -155,15 +155,16 @@ fn descriptor(
     }
 }
 
-/// Locks the values that only apply while the switch `vi` / `en` is on, as NVCP greys them out.
+/// Locks the values that only apply while their switch is on, as NVCP greys them out; `vi` / `en`
+/// say which switch.
 fn lock_unless(on: bool, items: &mut [SettingDescriptor], vi: &str, en: &str) {
     if on {
         return;
     }
     for d in items {
         d.lock_reason = Some(SettingLockReason {
-            vi: format!("Bật \"{vi}\" để chỉnh"),
-            en: format!("Turn on \"{en}\" to adjust"),
+            vi: vi.into(),
+            en: en.into(),
         });
     }
 }
@@ -227,20 +228,43 @@ pub fn list(read: Read) -> Vec<SettingDescriptor> {
             SettingValue::EnumId(u32::from(limited)),
             SettingValue::EnumId(1),
         ));
-        let (vi, en) = ("Dùng màu của NVIDIA cho video", "Use NVIDIA color for video");
-        lock_unless(color_mode == MODE_NVIDIA, &mut out[first..], vi, en);
+        lock_unless(
+            color_mode == MODE_NVIDIA,
+            &mut out[first..],
+            "Bật \"Dùng màu của NVIDIA cho video\" để chỉnh",
+            "Turn on \"Use NVIDIA color for video\" to adjust",
+        );
     }
 
-    for (op, toggle, id, vi, en) in [
-        (OP_EDGE, ID_EDGE_NVIDIA, ID_EDGE, "Làm nét cạnh", "Edge enhancement"),
-        (OP_NOISE, ID_NOISE_NVIDIA, ID_NOISE, "Giảm nhiễu", "Noise reduction"),
+    for (op, toggle, id, (toggle_vi, toggle_en), (level_vi, level_en), (lock_vi, lock_en)) in [
+        (
+            OP_EDGE,
+            ID_EDGE_NVIDIA,
+            ID_EDGE,
+            ("Làm nét cạnh: dùng mức của NVIDIA", "Edge enhancement: use the NVIDIA setting"),
+            ("Mức làm nét cạnh", "Edge enhancement level"),
+            (
+                "Bật \"Làm nét cạnh: dùng mức của NVIDIA\" để chỉnh",
+                "Turn on \"Edge enhancement: use the NVIDIA setting\" to adjust",
+            ),
+        ),
+        (
+            OP_NOISE,
+            ID_NOISE_NVIDIA,
+            ID_NOISE,
+            ("Giảm nhiễu: dùng mức của NVIDIA", "Noise reduction: use the NVIDIA setting"),
+            ("Mức giảm nhiễu", "Noise reduction level"),
+            (
+                "Bật \"Giảm nhiễu: dùng mức của NVIDIA\" để chỉnh",
+                "Turn on \"Noise reduction: use the NVIDIA setting\" to adjust",
+            ),
+        ),
     ] {
         let Some(m) = mode(op) else { continue };
-        let (toggle_vi, toggle_en) = (format!("{vi}: dùng mức của NVIDIA"), format!("{en}: use the NVIDIA setting"));
         out.push(descriptor(
             toggle,
-            &toggle_vi,
-            &toggle_en,
+            toggle_vi,
+            toggle_en,
             "Tắt: theo trình phát video",
             "Off: follow the video player",
             SettingControl::Toggle,
@@ -249,8 +273,8 @@ pub fn list(read: Read) -> Vec<SettingDescriptor> {
         ));
         out.push(descriptor(
             id,
-            &format!("Mức {}", vi.to_lowercase()),
-            &format!("{en} level"),
+            level_vi,
+            level_en,
             "Có tác dụng khi dùng mức của NVIDIA",
             "Applies with the NVIDIA setting",
             slider(0.0, 100.0, "%"),
@@ -258,7 +282,7 @@ pub fn list(read: Read) -> Vec<SettingDescriptor> {
             SettingValue::Float(0.0),
         ));
         let last = out.len() - 1;
-        lock_unless(m == MODE_NVIDIA, &mut out[last..], &toggle_vi, &toggle_en);
+        lock_unless(m == MODE_NVIDIA, &mut out[last..], lock_vi, lock_en);
     }
 
     if let Some(cadence) = read_u32(read, OP_CADENCE, KEY_CADENCE) {

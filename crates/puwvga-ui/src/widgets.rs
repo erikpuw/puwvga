@@ -1,4 +1,5 @@
 use crate::theme::Palette;
+use puwvga_core::Language;
 use egui::{pos2, Color32, CornerRadius, Frame, Margin, Painter, Rect, RichText, Sense, Stroke, Ui, Vec2};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -13,6 +14,7 @@ pub enum IconKind {
     Toggle,
     Span,
     Info,
+    Globe,
 }
 
 pub fn draw_icon(painter: &Painter, center: egui::Pos2, size: f32, color: Color32, kind: IconKind) {
@@ -86,6 +88,11 @@ pub fn draw_icon(painter: &Painter, center: egui::Pos2, size: f32, color: Color3
             painter.circle_stroke(center, s * 0.85, stroke);
             painter.line_segment([pos2(center.x, center.y - 1.0), pos2(center.x, center.y + s * 0.45)], stroke);
             painter.circle_filled(pos2(center.x, center.y - s * 0.42), 1.2, color);
+        }
+        IconKind::Globe => {
+            painter.circle_stroke(center, s * 0.85, stroke);
+            painter.add(egui::epaint::EllipseShape::stroke(center, Vec2::new(s * 0.36, s * 0.85), stroke));
+            painter.line_segment([pos2(center.x - s * 0.85, center.y), pos2(center.x + s * 0.85, center.y)], stroke);
         }
     }
 }
@@ -161,6 +168,72 @@ pub fn segmented_control<T: Copy + PartialEq>(
             });
         });
     changed
+}
+
+/// Language dropdown: a globe button that opens the list of languages, each named in its own
+/// script, with a check mark on the current one.
+pub fn language_picker(ui: &mut Ui, p: Palette, current: &mut Language) -> bool {
+    let before = *current;
+    let popup_id = ui.make_persistent_id("language_picker");
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(156.0, 32.0), Sense::click());
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, before.native_name()));
+    if resp.clicked() {
+        ui.memory_mut(|m| m.toggle_popup(popup_id));
+    }
+    let open = ui.memory(|m| m.is_popup_open(popup_id));
+
+    let font = egui::FontId::proportional(13.0);
+    let border = if open || resp.hovered() || resp.has_focus() { p.accent } else { p.border_strong };
+    let painter = ui.painter();
+    painter.rect(rect, CornerRadius::same(7), p.bg_control, Stroke::new(1.0_f32, border), egui::StrokeKind::Inside);
+    draw_icon(painter, pos2(rect.left() + 18.0, rect.center().y), 15.0, p.text_primary, IconKind::Globe);
+    painter.text(
+        pos2(rect.left() + 34.0, rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        before.native_name(),
+        font.clone(),
+        p.text_primary,
+    );
+    let tip = if open { -2.0 } else { 2.0 };
+    let arrow = pos2(rect.right() - 17.0, rect.center().y);
+    painter.line(
+        vec![arrow + Vec2::new(-4.0, -tip), arrow + Vec2::new(0.0, tip), arrow + Vec2::new(4.0, -tip)],
+        Stroke::new(1.5_f32, p.text_primary),
+    );
+
+    egui::popup_below_widget(ui, popup_id, &resp, egui::PopupCloseBehavior::CloseOnClick, |ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        for lang in Language::ALL {
+            let (row, item) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 30.0), Sense::click());
+            let item = item.on_hover_cursor(egui::CursorIcon::PointingHand);
+            let selected = lang == before;
+            item.widget_info(|| {
+                egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, lang.native_name())
+            });
+            if selected || item.hovered() || item.has_focus() {
+                ui.painter().rect_filled(row, CornerRadius::same(5), p.bg_control);
+            }
+            ui.painter().text(
+                pos2(row.left() + 9.0, row.center().y),
+                egui::Align2::LEFT_CENTER,
+                lang.native_name(),
+                font.clone(),
+                p.text_primary,
+            );
+            if selected {
+                let c = pos2(row.right() - 15.0, row.center().y);
+                ui.painter().line(
+                    vec![c + Vec2::new(-5.0, 0.5), c + Vec2::new(-1.5, 4.0), c + Vec2::new(5.0, -3.5)],
+                    Stroke::new(1.5_f32, p.accent),
+                );
+            }
+            if item.clicked() {
+                *current = lang;
+            }
+        }
+    });
+    *current != before
 }
 
 /// Lenovo Legion Toolkit horizontal setting card with 32x32 vector icon badge on the left.

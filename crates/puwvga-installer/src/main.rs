@@ -7,6 +7,7 @@ use install::{
     default_install_dir, launch_installed_app, perform_install, perform_uninstall, InstallOptions,
     APP_NAME, APP_VERSION,
 };
+use puwvga_core::Language;
 use puwvga_win32::is_windows_dark_mode;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
@@ -17,7 +18,7 @@ use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_PIXEL_FORMAT, D2D_POINT_2F, D2D_RECT_F, D2D_SIZE_U,
 };
 use windows::Win32::Graphics::Direct2D::{
-    D2D1CreateFactory, ID2D1Factory, ID2D1HwndRenderTarget, ID2D1StrokeStyle,
+    D2D1CreateFactory, ID2D1Factory, ID2D1HwndRenderTarget, ID2D1StrokeStyle, D2D1_ELLIPSE,
     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_CAP_STYLE_ROUND, D2D1_DRAW_TEXT_OPTIONS_CLIP,
     D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_HWND_RENDER_TARGET_PROPERTIES, D2D1_LINE_JOIN_ROUND,
     D2D1_PRESENT_OPTIONS_NONE, D2D1_RENDER_TARGET_PROPERTIES, D2D1_ROUNDED_RECT,
@@ -49,7 +50,7 @@ use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, MDT_EFFECTIVE_DPI,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_ESCAPE, VK_RETURN,
+    SetFocus, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_DOWN, VK_ESCAPE, VK_RETURN, VK_UP,
 };
 use windows::Win32::UI::Shell::{
     FileOpenDialog, IFileOpenDialog, IShellItem, SHCreateItemFromParsingName, FOS_FORCEFILESYSTEM,
@@ -61,7 +62,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     MoveWindow, PostQuitMessage, RegisterClassExW, SendMessageW, SetWindowLongPtrW,
     SetWindowTextW, ShowWindow, TranslateMessage, CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW,
     EN_KILLFOCUS, EN_SETFOCUS, ES_AUTOHSCROLL, GWLP_USERDATA, HMENU, IDC_ARROW, IDC_HAND, MSG,
-    SW_SHOW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_COMMAND, WM_CREATE, WM_CTLCOLOREDIT, WM_DESTROY,
+    SW_HIDE, SW_SHOW, WINDOW_EX_STYLE, WINDOW_STYLE, WM_COMMAND, WM_CREATE, WM_CTLCOLOREDIT, WM_DESTROY,
     WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
     WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_SETCURSOR, WM_SETFONT, WM_SIZE, WNDCLASSEXW,
     WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP,
@@ -72,6 +73,8 @@ const LOGICAL_W: f32 = 560.0;
 const LOGICAL_H_INSTALL: f32 = 384.0;
 const LOGICAL_H_UNINSTALL: f32 = 276.0;
 const ID_EDIT_DIR: usize = 101;
+const LANG_ITEM_H: f32 = 30.0;
+const LANG_MENU_PAD: f32 = 4.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -88,7 +91,8 @@ enum Status {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum HitId {
-    LangToggle,
+    LangBtn,
+    LangItem(Language),
     BrowseBtn,
     CheckStartMenu,
     CheckDesktop,
@@ -194,20 +198,22 @@ struct TextFormats {
 }
 
 impl TextFormats {
-    fn create(dw: &IDWriteFactory) -> Result<Self, String> {
+    fn create(dw: &IDWriteFactory, lang: Language) -> Result<Self, String> {
+        let locale = HSTRING::from(lang.code());
         Ok(Self {
-            title: make_text_format(dw, 21.0, DWRITE_FONT_WEIGHT_BOLD, false, false)?,
-            subtitle: make_text_format(dw, 12.5, DWRITE_FONT_WEIGHT_NORMAL, false, false)?,
-            label_bold: make_text_format(dw, 13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, false, false)?,
-            body: make_text_format(dw, 13.0, DWRITE_FONT_WEIGHT_NORMAL, false, false)?,
-            notice: make_text_format(dw, 11.5, DWRITE_FONT_WEIGHT_NORMAL, false, true)?,
-            button: make_text_format(dw, 13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, true, false)?,
+            title: make_text_format(dw, &locale, 21.0, DWRITE_FONT_WEIGHT_BOLD, false, false)?,
+            subtitle: make_text_format(dw, &locale, 12.5, DWRITE_FONT_WEIGHT_NORMAL, false, false)?,
+            label_bold: make_text_format(dw, &locale, 13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, false, false)?,
+            body: make_text_format(dw, &locale, 13.0, DWRITE_FONT_WEIGHT_NORMAL, false, false)?,
+            notice: make_text_format(dw, &locale, 11.5, DWRITE_FONT_WEIGHT_NORMAL, false, true)?,
+            button: make_text_format(dw, &locale, 13.0, DWRITE_FONT_WEIGHT_SEMI_BOLD, true, false)?,
         })
     }
 }
 
 fn make_text_format(
     dw: &IDWriteFactory,
+    locale: &HSTRING,
     size_dip: f32,
     weight: windows::Win32::Graphics::DirectWrite::DWRITE_FONT_WEIGHT,
     center: bool,
@@ -222,7 +228,7 @@ fn make_text_format(
                 DWRITE_FONT_STYLE_NORMAL,
                 DWRITE_FONT_STRETCH_NORMAL,
                 size_dip,
-                w!(""),
+                locale,
             )
             .map_err(|e| format!("CreateTextFormat: {e}"))?;
         let _ = fmt.SetTextAlignment(if center {
@@ -246,7 +252,7 @@ fn make_text_format(
 
 struct D2dResources {
     factory: ID2D1Factory,
-    _dwrite: IDWriteFactory,
+    dwrite: IDWriteFactory,
     formats: TextFormats,
     check_stroke: ID2D1StrokeStyle,
     rt: Option<ID2D1HwndRenderTarget>,
@@ -260,7 +266,7 @@ impl D2dResources {
                     .map_err(|e| format!("D2D1CreateFactory: {e}"))?;
             let dwrite: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)
                 .map_err(|e| format!("DWriteCreateFactory: {e}"))?;
-            let formats = TextFormats::create(&dwrite)?;
+            let formats = TextFormats::create(&dwrite, Language::default())?;
             let stroke_props = D2D1_STROKE_STYLE_PROPERTIES {
                 startCap: D2D1_CAP_STYLE_ROUND,
                 endCap: D2D1_CAP_STYLE_ROUND,
@@ -274,11 +280,19 @@ impl D2dResources {
                 .map_err(|e| format!("CreateStrokeStyle: {e}"))?;
             Ok(Self {
                 factory,
-                _dwrite: dwrite,
+                dwrite,
                 formats,
                 check_stroke,
                 rt: None,
             })
+        }
+    }
+
+    /// Rebuilds the text formats: the locale picks the fallback font for the script, and the
+    /// Chinese or Japanese form of the characters they share.
+    fn set_language(&mut self, lang: Language) {
+        if let Ok(formats) = TextFormats::create(&self.dwrite, lang) {
+            self.formats = formats;
         }
     }
 
@@ -338,6 +352,7 @@ impl D2dResources {
 #[derive(Clone, Copy)]
 struct Layout {
     lang_btn: D2D_RECT_F,
+    lang_menu: D2D_RECT_F,
     card: D2D_RECT_F,
     input_frame: D2D_RECT_F,
     edit_dip: D2D_RECT_F,
@@ -363,7 +378,13 @@ fn rect_f(left: f32, top: f32, right: f32, bottom: f32) -> D2D_RECT_F {
 
 fn compute_layout(w: f32, h: f32, mode: Mode) -> Layout {
     let pad = 24.0;
-    let lang_btn = rect_f(w - pad - 44.0, 22.0, w - pad, 50.0);
+    let lang_btn = rect_f(w - pad - 140.0, 22.0, w - pad, 54.0);
+    let lang_menu = rect_f(
+        lang_btn.left,
+        lang_btn.bottom + 4.0,
+        lang_btn.right,
+        lang_btn.bottom + 4.0 + LANG_ITEM_H * Language::ALL.len() as f32 + 2.0 * LANG_MENU_PAD,
+    );
 
     let card_top = 80.0;
     let card_bottom = match mode {
@@ -407,6 +428,7 @@ fn compute_layout(w: f32, h: f32, mode: Mode) -> Layout {
 
     Layout {
         lang_btn,
+        lang_menu,
         card,
         input_frame,
         edit_dip,
@@ -420,6 +442,11 @@ fn compute_layout(w: f32, h: f32, mode: Mode) -> Layout {
         primary_btn,
         cancel_btn,
     }
+}
+
+fn lang_item_rect(menu: D2D_RECT_F, index: usize) -> D2D_RECT_F {
+    let top = menu.top + LANG_MENU_PAD + LANG_ITEM_H * index as f32;
+    rect_f(menu.left + LANG_MENU_PAD, top, menu.right - LANG_MENU_PAD, top + LANG_ITEM_H)
 }
 
 fn pt_in_rect(r: D2D_RECT_F, x: f32, y: f32) -> bool {
@@ -457,7 +484,7 @@ fn make_edit_font(dpi: u32) -> HFONT {
 }
 
 /// Opens the native Windows folder picker (`IFileOpenDialog` with `FOS_PICKFOLDERS`).
-fn pick_install_folder(owner: HWND, current: &str, is_vi: bool) -> Option<PathBuf> {
+fn pick_install_folder(owner: HWND, current: &str, lang: Language) -> Option<PathBuf> {
     unsafe {
         let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let needs_uninit = hr.is_ok();
@@ -466,12 +493,8 @@ fn pick_install_folder(owner: HWND, current: &str, is_vi: bool) -> Option<PathBu
                 CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
             let opts = dlg.GetOptions().ok()?;
             let _ = dlg.SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
-            let title = if is_vi {
-                w!("Chọn thư mục cài đặt puwvga")
-            } else {
-                w!("Select puwvga installation folder")
-            };
-            let _ = dlg.SetTitle(title);
+            let title = lang.pick("Chọn thư mục cài đặt puwvga", "Select puwvga installation folder");
+            let _ = dlg.SetTitle(&HSTRING::from(title));
 
             // Seed initial folder to the current path or its nearest existing ancestor
             let mut seed = PathBuf::from(current.trim());
@@ -518,7 +541,9 @@ fn pick_install_folder(owner: HWND, current: &str, is_vi: bool) -> Option<PathBu
 
 struct InstallerState {
     mode: Mode,
-    is_vi: bool,
+    lang: Language,
+    /// The language list is open; it covers other controls and takes every click.
+    lang_menu: bool,
     dark: bool,
     dpi: u32,
     palette: Palette,
@@ -557,7 +582,8 @@ impl InstallerState {
         let edit_brush = unsafe { CreateSolidBrush(palette.input_bg_gdi) };
         Ok(Self {
             mode,
-            is_vi: true,
+            lang: Language::default(),
+            lang_menu: false,
             dark,
             dpi,
             palette,
@@ -635,7 +661,14 @@ impl InstallerState {
     fn hit_test(&self, hwnd: HWND, x_dip: f32, y_dip: f32) -> Option<HitId> {
         let l = self.layout(hwnd);
         if pt_in_rect(l.lang_btn, x_dip, y_dip) {
-            return Some(HitId::LangToggle);
+            return Some(HitId::LangBtn);
+        }
+        if self.lang_menu {
+            return Language::ALL
+                .into_iter()
+                .enumerate()
+                .find(|&(i, _)| pt_in_rect(lang_item_rect(l.lang_menu, i), x_dip, y_dip))
+                .map(|(_, lang)| HitId::LangItem(lang));
         }
         if self.status == Status::Done {
             if pt_in_rect(l.cancel_btn, x_dip, y_dip) {
@@ -669,17 +702,48 @@ impl InstallerState {
         None
     }
 
+    /// Opens or closes the language list. The path box is a child window that would show through
+    /// the list, so it hides while the list is open and `paint` draws its text instead.
+    fn show_lang_menu(&mut self, hwnd: HWND, open: bool) {
+        self.lang_menu = open;
+        self.hovered = None;
+        self.sync_edit_from_hwnd();
+        unsafe {
+            if open {
+                let _ = SetFocus(hwnd);
+            }
+            if !self.edit_hwnd.0.is_null() {
+                let _ = ShowWindow(self.edit_hwnd, if open { SW_HIDE } else { SW_SHOW });
+            }
+            let _ = InvalidateRect(hwnd, None, false);
+        }
+    }
+
+    /// Moves the highlight in the open language list, starting from the current language.
+    fn step_lang_menu(&mut self, down: bool) {
+        let from = match self.hovered {
+            Some(HitId::LangItem(lang)) => lang,
+            _ => self.lang,
+        };
+        let n = Language::ALL.len();
+        let i = Language::ALL.iter().position(|&l| l == from).unwrap_or(0);
+        self.hovered = Some(HitId::LangItem(Language::ALL[(i + if down { 1 } else { n - 1 }) % n]));
+    }
+
     fn activate(&mut self, hwnd: HWND, hit: HitId) {
         match hit {
-            HitId::LangToggle => {
-                self.is_vi = !self.is_vi;
+            HitId::LangBtn => self.show_lang_menu(hwnd, !self.lang_menu),
+            HitId::LangItem(lang) => {
+                self.show_lang_menu(hwnd, false);
+                self.lang = lang;
+                self.d2d.set_language(lang);
                 if self.status == Status::Done {
                     self.message = self.done_message();
                 }
             }
             HitId::BrowseBtn => {
                 self.sync_edit_from_hwnd();
-                if let Some(picked) = pick_install_folder(hwnd, &self.install_dir_text, self.is_vi) {
+                if let Some(picked) = pick_install_folder(hwnd, &self.install_dir_text, self.lang) {
                     let s = picked.display().to_string();
                     self.set_edit_text(&s);
                 }
@@ -713,11 +777,15 @@ impl InstallerState {
     }
 
     fn done_message(&self) -> String {
-        match (self.mode, self.is_vi) {
-            (Mode::Install, true) => format!("Đã cài đặt thành công {APP_NAME} v{APP_VERSION}!"),
-            (Mode::Install, false) => format!("{APP_NAME} v{APP_VERSION} installed successfully!"),
-            (Mode::Uninstall, true) => format!("Đã gỡ cài đặt {APP_NAME} khỏi máy."),
-            (Mode::Uninstall, false) => format!("{APP_NAME} has been uninstalled."),
+        match self.mode {
+            Mode::Install => self
+                .lang
+                .pick("Đã cài đặt thành công {app}!", "{app} installed successfully!")
+                .replace("{app}", &format!("{APP_NAME} v{APP_VERSION}")),
+            Mode::Uninstall => self
+                .lang
+                .pick("Đã gỡ cài đặt {app} khỏi máy.", "{app} has been uninstalled.")
+                .replace("{app}", APP_NAME),
         }
     }
 
@@ -766,7 +834,8 @@ impl InstallerState {
         let l = self.layout(hwnd);
         let p = self.palette;
         let dpi = self.dpi;
-        let is_vi = self.is_vi;
+        let lang = self.lang;
+        let lang_menu = self.lang_menu;
         let mode = self.mode;
         let status = self.status;
         let hovered = self.hovered;
@@ -779,41 +848,28 @@ impl InstallerState {
                 HitId::CheckStartMenu,
                 l.check_start_menu,
                 self.create_start_menu,
-                if is_vi {
-                    "Tạo lối tắt trong Start Menu"
-                } else {
-                    "Create Start Menu shortcut"
-                },
+                lang.pick("Tạo lối tắt trong Start Menu", "Create Start Menu shortcut"),
             ),
             (
                 HitId::CheckDesktop,
                 l.check_desktop,
                 self.create_desktop,
-                if is_vi {
-                    "Tạo lối tắt ngoài Desktop"
-                } else {
-                    "Create Desktop shortcut"
-                },
+                lang.pick("Tạo lối tắt ngoài Desktop", "Create Desktop shortcut"),
             ),
             (
                 HitId::CheckStartup,
                 l.check_startup,
                 self.enable_startup_task,
-                if is_vi {
-                    "Tự áp màu cùng Windows (Task Scheduler, không chạy nền)"
-                } else {
-                    "Auto-apply color with Windows (Task Scheduler, no background process)"
-                },
+                lang.pick(
+                    "Tự áp màu cùng Windows (không chạy nền)",
+                    "Auto-apply color with Windows (no background process)",
+                ),
             ),
             (
                 HitId::CheckLaunch,
                 l.check_launch,
                 self.launch_after,
-                if is_vi {
-                    "Mở puwvga sau khi cài xong"
-                } else {
-                    "Launch puwvga after installation"
-                },
+                lang.pick("Mở puwvga sau khi cài xong", "Launch puwvga after installation"),
             ),
         ];
 
@@ -843,29 +899,16 @@ impl InstallerState {
                 rect_f(24.0, 18.0, l.lang_btn.left - 12.0, 46.0),
                 p.text_pri,
             );
-            let subtitle = if is_vi {
-                "Trình cài đặt bảng điều khiển VGA (Intel, NVIDIA, AMD)"
-            } else {
-                "Unified GPU Control Panel Installer (Intel, NVIDIA, AMD)"
-            };
+            let subtitle = lang.pick(
+                "Trình cài đặt bảng điều khiển VGA (Intel, NVIDIA, AMD)",
+                "Unified GPU Control Panel Installer (Intel, NVIDIA, AMD)",
+            );
             draw_text(
                 rt,
                 subtitle,
                 &fmt_sub,
                 rect_f(24.0, 48.0, l.lang_btn.left - 12.0, 68.0),
                 p.text_sec,
-            );
-
-            // Language toggle button
-            draw_button(
-                rt,
-                l.lang_btn,
-                if is_vi { "EN" } else { "VI" },
-                &fmt_btn,
-                false,
-                hovered == Some(HitId::LangToggle),
-                pressed == Some(HitId::LangToggle),
-                p,
             );
 
             // Main Fluent card
@@ -875,7 +918,7 @@ impl InstallerState {
                 Mode::Install => {
                     draw_text(
                         rt,
-                        if is_vi { "Thư mục cài đặt" } else { "Installation folder" },
+                        lang.pick("Thư mục cài đặt", "Installation folder"),
                         &fmt_bold,
                         rect_f(l.card.left + 16.0, l.card.top + 12.0, l.card.right - 16.0, l.card.top + 32.0),
                         p.text_pri,
@@ -892,11 +935,15 @@ impl InstallerState {
                         Some((input_border, input_stroke)),
                     );
 
+                    if lang_menu {
+                        draw_text(rt, &dir_text, &fmt_body, l.edit_dip, p.text_pri);
+                    }
+
                     // Browse folder button
                     draw_button(
                         rt,
                         l.browse_btn,
-                        if is_vi { "Chọn..." } else { "Browse..." },
+                        lang.pick("Chọn...", "Browse..."),
                         &fmt_btn,
                         false,
                         hovered == Some(HitId::BrowseBtn),
@@ -922,18 +969,17 @@ impl InstallerState {
                 Mode::Uninstall => {
                     draw_text(
                         rt,
-                        if is_vi {
-                            "Gỡ cài đặt puwvga khỏi máy tính này"
-                        } else {
-                            "Uninstall puwvga from this computer"
-                        },
+                        lang.pick(
+                            "Gỡ cài đặt puwvga khỏi máy tính này",
+                            "Uninstall puwvga from this computer",
+                        ),
                         &fmt_bold,
                         rect_f(l.card.left + 16.0, l.card.top + 16.0, l.card.right - 16.0, l.card.top + 40.0),
                         p.text_pri,
                     );
                     let folder_line = format!(
                         "{}: {}",
-                        if is_vi { "Thư mục" } else { "Folder" },
+                        lang.pick("Thư mục", "Folder"),
                         dir_text
                     );
                     draw_text(
@@ -947,11 +993,10 @@ impl InstallerState {
             }
 
             // Unsigned notice
-            let notice = if is_vi {
-                "Giấy phép Apache 2.0 · Bản cài đặt chưa có chữ ký số (Unsigned) · Chỉ tải từ github.com/erikpuw/puwvga"
-            } else {
-                "Apache 2.0 License · Unsigned installer build · Download only from github.com/erikpuw/puwvga"
-            };
+            let notice = lang.pick(
+                "Giấy phép Apache 2.0 · Bản cài chưa có chữ ký số · Chỉ tải từ github.com/erikpuw/puwvga",
+                "Apache 2.0 License · Unsigned installer · Download only from github.com/erikpuw/puwvga",
+            );
             draw_text(rt, notice, &fmt_notice, l.notice, p.text_sec);
 
             // Status / error message
@@ -969,7 +1014,7 @@ impl InstallerState {
                 draw_button(
                     rt,
                     l.cancel_btn,
-                    if is_vi { "Hoàn tất" } else { "Finish" },
+                    lang.pick("Hoàn tất", "Finish"),
                     &fmt_btn,
                     true,
                     hovered == Some(HitId::PrimaryBtn),
@@ -977,11 +1022,9 @@ impl InstallerState {
                     p,
                 );
             } else {
-                let primary_label = match (mode, is_vi) {
-                    (Mode::Install, true) => "Cài đặt",
-                    (Mode::Install, false) => "Install",
-                    (Mode::Uninstall, true) => "Gỡ cài đặt",
-                    (Mode::Uninstall, false) => "Uninstall",
+                let primary_label = match mode {
+                    Mode::Install => lang.pick("Cài đặt", "Install"),
+                    Mode::Uninstall => lang.pick("Gỡ cài đặt", "Uninstall"),
                 };
                 draw_button(
                     rt,
@@ -996,13 +1039,48 @@ impl InstallerState {
                 draw_button(
                     rt,
                     l.cancel_btn,
-                    if is_vi { "Đóng" } else { "Cancel" },
+                    lang.pick("Đóng", "Cancel"),
                     &fmt_btn,
                     false,
                     hovered == Some(HitId::CancelBtn),
                     pressed == Some(HitId::CancelBtn),
                     p,
                 );
+            }
+
+            // Language picker, last so its list lies over everything else
+            let btn_border = if lang_menu || hovered == Some(HitId::LangBtn) { p.accent } else { p.btn_border };
+            draw_round_rect(rt, l.lang_btn, 7.0, p.btn_bg, Some((btn_border, 1.0)));
+            let cy = (l.lang_btn.top + l.lang_btn.bottom) * 0.5;
+            draw_globe(rt, l.lang_btn.left + 18.0, cy, p.text_pri);
+            draw_text(
+                rt,
+                lang.native_name(),
+                &fmt_bold,
+                rect_f(l.lang_btn.left + 34.0, l.lang_btn.top, l.lang_btn.right - 26.0, l.lang_btn.bottom),
+                p.text_pri,
+            );
+            let (ax, tip) = (l.lang_btn.right - 17.0, if lang_menu { -2.0 } else { 2.0 });
+            draw_polyline(rt, &check_stroke, &[(ax - 4.0, cy - tip), (ax, cy + tip), (ax + 4.0, cy - tip)], p.text_pri);
+            if lang_menu {
+                draw_round_rect(rt, l.lang_menu, 8.0, p.card, Some((p.btn_border, 1.0)));
+                for (i, item) in Language::ALL.into_iter().enumerate() {
+                    let r = lang_item_rect(l.lang_menu, i);
+                    if item == lang || hovered == Some(HitId::LangItem(item)) {
+                        draw_round_rect(rt, r, 5.0, p.btn_hover, None);
+                    }
+                    draw_text(
+                        rt,
+                        item.native_name(),
+                        &fmt_body,
+                        rect_f(r.left + 9.0, r.top, r.right - 26.0, r.bottom),
+                        p.text_pri,
+                    );
+                    if item == lang {
+                        let (x, y) = (r.right - 15.0, (r.top + r.bottom) * 0.5);
+                        draw_polyline(rt, &check_stroke, &[(x - 5.0, y + 0.5), (x - 1.5, y + 4.0), (x + 5.0, y - 3.5)], p.accent);
+                    }
+                }
             }
 
             rt.EndDraw(None, None)
@@ -1061,6 +1139,40 @@ unsafe fn draw_round_rect(
             if let Ok(brush) = rt.CreateSolidColorBrush(&col, None) {
                 rt.DrawRoundedRectangle(&rr_stroke, &brush, width, None);
             }
+        }
+    }
+}
+
+unsafe fn draw_polyline(
+    rt: &ID2D1HwndRenderTarget,
+    stroke_style: &ID2D1StrokeStyle,
+    points: &[(f32, f32)],
+    color: D2D1_COLOR_F,
+) {
+    let point = |(x, y): (f32, f32)| D2D_POINT_2F { x, y };
+    unsafe {
+        if let Ok(brush) = rt.CreateSolidColorBrush(&color, None) {
+            for w in points.windows(2) {
+                rt.DrawLine(point(w[0]), point(w[1]), &brush, 1.5, stroke_style);
+            }
+        }
+    }
+}
+
+unsafe fn draw_globe(rt: &ID2D1HwndRenderTarget, cx: f32, cy: f32, color: D2D1_COLOR_F) {
+    let r = 6.4;
+    let ellipse = |rx| D2D1_ELLIPSE { point: D2D_POINT_2F { x: cx, y: cy }, radiusX: rx, radiusY: r };
+    unsafe {
+        if let Ok(brush) = rt.CreateSolidColorBrush(&color, None) {
+            rt.DrawEllipse(&ellipse(r), &brush, 1.3, None);
+            rt.DrawEllipse(&ellipse(2.8), &brush, 1.3, None);
+            rt.DrawLine(
+                D2D_POINT_2F { x: cx - r, y: cy },
+                D2D_POINT_2F { x: cx + r, y: cy },
+                &brush,
+                1.3,
+                None,
+            );
         }
     }
 }
@@ -1382,6 +1494,9 @@ unsafe extern "system" fn wnd_proc(
             if let Some(st) = get_state(hwnd) {
                 let (x, y) = lparam_xy(lparam);
                 st.pressed = st.hit_test(hwnd, px_to_dip(x, st.dpi), px_to_dip(y, st.dpi));
+                if st.lang_menu && st.pressed.is_none() {
+                    st.show_lang_menu(hwnd, false);
+                }
                 let _ = InvalidateRect(hwnd, None, false);
             }
             LRESULT(0)
@@ -1403,6 +1518,19 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_KEYDOWN => {
             let vk = wparam.0 as u16;
+            if let Some(st) = get_state(hwnd).filter(|st| st.lang_menu) {
+                if vk == VK_ESCAPE.0 {
+                    st.show_lang_menu(hwnd, false);
+                } else if vk == VK_UP.0 || vk == VK_DOWN.0 {
+                    st.step_lang_menu(vk == VK_DOWN.0);
+                    let _ = InvalidateRect(hwnd, None, false);
+                } else if vk == VK_RETURN.0 {
+                    if let Some(hit) = st.hovered {
+                        st.activate(hwnd, hit);
+                    }
+                }
+                return LRESULT(0);
+            }
             if vk == VK_ESCAPE.0 {
                 let _ = DestroyWindow(hwnd);
                 return LRESULT(0);

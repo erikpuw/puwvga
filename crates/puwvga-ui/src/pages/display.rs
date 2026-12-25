@@ -2,12 +2,11 @@ use crate::state::AppState;
 use crate::theme::{vendor_color, Palette};
 use crate::widgets::{section_header, setting_card, setting_card_with_icon, spring_toggle, vendor_dot, IconKind};
 use egui::{CornerRadius, Frame, Margin, RichText, Stroke, Ui};
-use puwvga_core::{tr, Language, ScalingMode, SpanningLayout, TextKey, Vendor};
+use puwvga_core::{tr, ScalingMode, SpanningLayout, TextKey, Vendor};
 use std::time::Instant;
 
 pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
     let lang = state.language;
-    let is_vi = lang == Language::Vi;
 
     ui.label(
         RichText::new(tr(lang, TextKey::DisplayTitle))
@@ -36,15 +35,12 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    let msg = if is_vi {
-                        format!(
-                            "Đang áp dụng cấu hình hiển thị mới. Tự hoàn tác sau {secs}s nếu chưa xác nhận."
+                    let msg = lang
+                        .pick(
+                            "Đang áp dụng cấu hình hiển thị mới. Tự hoàn tác sau {secs}s nếu chưa xác nhận.",
+                            "Display change applied. Auto-reverting in {secs}s unless confirmed.",
                         )
-                    } else {
-                        format!(
-                            "Display change applied. Auto-reverting in {secs}s unless confirmed."
-                        )
-                    };
+                        .replace("{secs}", &secs.to_string());
                     ui.label(RichText::new(msg).size(12.5).strong().color(p.text_primary));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button(tr(lang, TextKey::KeepChanges)).clicked() {
@@ -89,7 +85,7 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
                                 RichText::new(format!(
                                     "{} {}",
                                     attached,
-                                    if is_vi { "màn hình" } else { "display(s)" }
+                                    lang.pick("màn hình", "display(s)")
                                 ))
                                 .size(11.5)
                                 .color(p.text_secondary),
@@ -116,11 +112,7 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
         p,
         &format!(
             "{} · {}",
-            if is_vi {
-                "Chế độ hiển thị"
-            } else {
-                "Display Mode"
-            },
+            lang.pick("Chế độ hiển thị", "Display Mode"),
             gpu.name
         ),
     );
@@ -143,11 +135,7 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
         setting_card(
             ui,
             p,
-            if is_vi {
-                "Độ phân giải & Tần số quét"
-            } else {
-                "Resolution & Refresh Rate"
-            },
+            lang.pick("Độ phân giải & Tần số quét", "Resolution & Refresh Rate"),
             &format!("{} ({})", disp.friendly_name, disp.device_name),
             None,
             |ui| {
@@ -185,11 +173,10 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
                 ui,
                 p,
                 "Scaling Mode",
-                if is_vi {
-                    "Cách kéo giãn hình ảnh ở độ phân giải thấp hơn native"
-                } else {
-                    "How non-native resolutions are scaled"
-                },
+                lang.pick(
+                    "Cách kéo giãn hình ảnh ở độ phân giải thấp hơn native",
+                    "How non-native resolutions are scaled",
+                ),
                 None,
                 |ui| {
                     egui::ComboBox::from_id_salt("disp_scaling")
@@ -218,29 +205,29 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
                 },
             );
 
-            let (vrr_label, vrr_lock) = match (gpu.vendor, is_vi) {
-                (Vendor::Nvidia, _) => ("G-SYNC / Adaptive Sync", None),
-                (Vendor::Intel, true) => (
+            let (vrr_label, vrr_lock) = match gpu.vendor {
+                Vendor::Nvidia => ("G-SYNC / Adaptive Sync", None),
+                Vendor::Intel => (
                     "Variable Refresh Rate (VRR)",
-                    Some("Driver Intel không cho bật/tắt VRR theo màn hình. Bật trong Windows: Cài đặt > Màn hình > Đồ họa."),
+                    Some(lang.pick(
+                        "Driver Intel không cho bật/tắt VRR theo màn hình. Bật trong Windows: Cài đặt > Màn hình > Đồ họa.",
+                        "The Intel driver has no per-display VRR switch. Use Windows Settings > Display > Graphics.",
+                    )),
                 ),
-                (Vendor::Intel, false) => (
-                    "Variable Refresh Rate (VRR)",
-                    Some("The Intel driver has no per-display VRR switch. Use Windows Settings > Display > Graphics."),
+                Vendor::Amd => (
+                    "AMD FreeSync",
+                    Some(lang.pick("Chưa hỗ trợ bật/tắt FreeSync.", "FreeSync switching is not supported yet.")),
                 ),
-                (Vendor::Amd, true) => ("AMD FreeSync", Some("Chưa hỗ trợ bật/tắt FreeSync.")),
-                (Vendor::Amd, false) => ("AMD FreeSync", Some("FreeSync switching is not supported yet.")),
             };
             setting_card_with_icon(
                 ui,
                 p,
                 IconKind::Toggle,
                 vrr_label,
-                if is_vi {
-                    "Đồng bộ tần số quét chống xé hình"
-                } else {
-                    "Eliminate screen tearing via adaptive sync"
-                },
+                lang.pick(
+                    "Đồng bộ tần số quét chống xé hình",
+                    "Eliminate screen tearing via adaptive sync",
+                ),
                 vrr_lock,
                 |ui| {
                     spring_toggle(ui, p, &mut ds.vrr_enabled);
@@ -254,11 +241,7 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
                     p,
                     IconKind::Sliders,
                     "Display Sharpness",
-                    if is_vi {
-                        "Độ sắc nét hình ảnh"
-                    } else {
-                        "Display sharpening"
-                    },
+                    lang.pick("Độ sắc nét hình ảnh", "Display sharpening"),
                     None,
                     |ui| {
                         let r = crate::widgets::fluent_slider(ui, p, &mut sharp, 0.0..=100.0, 1.0, "%", 0);
@@ -281,16 +264,14 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
         setting_card(
             ui,
             p,
-            if is_vi {
-                "Không có màn hình nào đang nối trực tiếp vào GPU này"
-            } else {
-                "No displays currently connected directly to this GPU"
-            },
-            if is_vi {
-                "Trên laptop chạy Optimus, màn hình nội bộ gắn vào iGPU; cắm màn hình rời qua HDMI/USB-C hoặc chuyển MUX sang dGPU để chỉnh trực tiếp."
-            } else {
-                "On Optimus laptops, the built-in panel is wired to the iGPU; attach an external monitor or switch MUX to dGPU to adjust display modes here."
-            },
+            lang.pick(
+                "Không có màn hình nào đang nối trực tiếp vào GPU này",
+                "No displays currently connected directly to this GPU",
+            ),
+            lang.pick(
+                "Trên laptop chạy Optimus, màn hình nội bộ gắn vào iGPU; cắm màn hình rời qua HDMI/USB-C hoặc chuyển MUX sang dGPU để chỉnh trực tiếp.",
+                "On Optimus laptops, the built-in panel is wired to the iGPU; attach an external monitor or switch MUX to dGPU to adjust display modes here.",
+            ),
             None,
             |_| {},
         );
@@ -307,11 +288,7 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
         p,
         &format!(
             "{} · {}",
-            if is_vi {
-                "Ghép màn hình"
-            } else {
-                "Multi-Display Spanning"
-            },
+            lang.pick("Ghép màn hình", "Multi-Display Spanning"),
             span_title
         ),
     );
@@ -322,23 +299,17 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
             p,
             IconKind::Span,
             tr(lang, TextKey::NeedTwoDisplays),
-            &if is_vi {
-                format!(
-                    "Hiện có {} màn hình nối trực tiếp vào {}.",
-                    attached_displays.len(),
-                    gpu.name
+            &lang
+                .pick(
+                    "Hiện có {count} màn hình nối trực tiếp vào {gpu}.",
+                    "Currently {count} display(s) directly attached to {gpu}.",
                 )
-            } else {
-                format!(
-                    "Currently {} display(s) directly attached to {}.",
-                    attached_displays.len(),
-                    gpu.name
-                )
-            },
+                .replace("{count}", &attached_displays.len().to_string())
+                .replace("{gpu}", &gpu.name),
             None,
             |ui| {
                 ui.label(
-                    RichText::new(if is_vi { "Cần ≥ 2 màn" } else { "Need ≥ 2" })
+                    RichText::new(lang.pick("Cần ≥ 2 màn", "Need ≥ 2"))
                         .size(12.0)
                         .color(p.text_muted),
                 );
@@ -374,11 +345,7 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 ui.label(
-                    RichText::new(if is_vi {
-                        "Sơ đồ lưới ghép màn hình"
-                    } else {
-                        "Spanning Topology Grid"
-                    })
+                    RichText::new(lang.pick("Sơ đồ lưới ghép màn hình", "Spanning Topology Grid"))
                     .size(13.0)
                     .strong()
                     .color(p.text_primary),
@@ -400,7 +367,7 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
                         let tile_name = attached_displays
                             .get(slot)
                             .map(|d| d.friendly_name.as_str())
-                            .unwrap_or(if is_vi { "Chưa nối màn hình" } else { "Unconnected" });
+                            .unwrap_or(lang.pick("Chưa nối màn hình", "Unconnected"));
                         Frame::new()
                             .fill(if cfg.enabled { p.accent_soft } else { p.bg_window })
                             .stroke(Stroke::new(
@@ -427,16 +394,11 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
     setting_card(
         ui,
         p,
-        if is_vi {
-            "Bố cục lưới ghép (Spanning Layout)"
-        } else {
-            "Spanning Grid Layout"
-        },
-        if is_vi {
-            "Sắp xếp hàng × cột các màn hình nối trực tiếp vào cùng GPU"
-        } else {
-            "Rows × Columns topology for attached monitors"
-        },
+        lang.pick("Bố cục lưới ghép (Spanning Layout)", "Spanning Grid Layout"),
+        lang.pick(
+            "Sắp xếp hàng × cột các màn hình nối trực tiếp vào cùng GPU",
+            "Rows × Columns topology for attached monitors",
+        ),
         None,
         |ui| {
             egui::ComboBox::from_id_salt("span_layout_combo")
@@ -455,11 +417,10 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
         p,
         IconKind::Sliders,
         "Bezel Compensation X",
-        if is_vi {
-            "Bù độ dày viền ngang giữa các màn hình (px)"
-        } else {
-            "Horizontal bezel gap compensation (px)"
-        },
+        lang.pick(
+            "Bù độ dày viền ngang giữa các màn hình (px)",
+            "Horizontal bezel gap compensation (px)",
+        ),
         None,
         |ui| {
             let mut bx = cfg.bezel.horizontal_px as f32;
@@ -474,11 +435,10 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
         p,
         IconKind::Sliders,
         "Bezel Compensation Y",
-        if is_vi {
-            "Bù độ dày viền dọc giữa các màn hình (px)"
-        } else {
-            "Vertical bezel gap compensation (px)"
-        },
+        lang.pick(
+            "Bù độ dày viền dọc giữa các màn hình (px)",
+            "Vertical bezel gap compensation (px)",
+        ),
         None,
         |ui| {
             let mut by = cfg.bezel.vertical_px as f32;
@@ -495,28 +455,20 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
         p,
         IconKind::Span,
         if cfg.enabled {
-            if is_vi {
-                "Đang bật ghép màn hình"
-            } else {
-                "Display Spanning Active"
-            }
-        } else if is_vi {
-            "Kích hoạt ghép màn hình"
+            lang.pick("Đang bật ghép màn hình", "Display Spanning Active")
         } else {
-            "Enable Display Spanning"
+            lang.pick("Kích hoạt ghép màn hình", "Enable Display Spanning")
         },
-        if is_vi {
-            "Hỗ trợ tự động hoàn tác sau 15 giây nếu mất hình"
-        } else {
-            "Includes 15-second auto-revert safety fallback"
-        },
+        lang.pick(
+            "Hỗ trợ tự động hoàn tác sau 15 giây nếu mất hình",
+            "Includes 15-second auto-revert safety fallback",
+        ),
         // Driver spanning calls are not wired yet: they rebuild the display topology and need a
         // multi-monitor machine to verify, so the switch stays locked instead of faking success.
-        Some(if is_vi {
-            "Chưa hỗ trợ: ghép màn hình qua driver chưa được kiểm chứng trên máy nhiều màn hình."
-        } else {
-            "Not supported yet: driver spanning has not been verified on a multi-monitor machine."
-        }),
+        Some(lang.pick(
+            "Chưa hỗ trợ: ghép màn hình qua driver chưa được kiểm chứng trên máy nhiều màn hình.",
+            "Not supported yet: driver spanning has not been verified on a multi-monitor machine.",
+        )),
         |ui| {
             if cfg.enabled {
                 if ui.button(tr(lang, TextKey::DisableSpanning)).clicked() {
@@ -540,7 +492,10 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
                     c.enabled = false;
                 }
             }
-            state.handle_backend_result(res, "Đã tách màn hình về chế độ độc lập");
+            state.handle_backend_result(
+                res,
+                lang.pick("Đã tách màn hình về chế độ độc lập", "Displays are independent again"),
+            );
         }
     }
 }

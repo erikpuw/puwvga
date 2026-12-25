@@ -6,13 +6,12 @@ use crate::widgets::{
 };
 use egui::{CornerRadius, Frame, Margin, RichText, Stroke, Ui};
 use puwvga_core::{
-    tr, ColorDepth, ColorSettings, DynamicRange, Language, OutputColorFormat, TextKey, Vendor,
+    tr, ColorDepth, ColorSettings, DynamicRange, OutputColorFormat, TextKey, Vendor,
 };
 use puwvga_win32::apply_gamma_ramp;
 
 pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
     let lang = state.language;
-    let is_vi = lang == Language::Vi;
 
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
@@ -34,7 +33,7 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
                     let def = ColorSettings::default();
                     let _ = apply_gamma_ramp(&disp.device_name, def.brightness, def.contrast, def.gamma);
                     let res = state.apply_display_color(&disp, &def);
-                    state.handle_backend_result(res, "Đã khôi phục màu mặc định");
+                    state.handle_backend_result(res, lang.pick("Đã khôi phục màu mặc định", "Default colors restored"));
                     state.color_by_display.insert(disp.panel_key, def);
                     state.auto_save_preset();
                 }
@@ -114,11 +113,7 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
         p,
         &format!(
             "{} · {}",
-            if is_vi {
-                "Điều chỉnh hình ảnh"
-            } else {
-                "Color Adjustments"
-            },
+            lang.pick("Điều chỉnh hình ảnh", "Color Adjustments"),
             owner.as_ref().map(|g| g.name.as_str()).unwrap_or("GPU")
         ),
     );
@@ -130,11 +125,7 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
         p,
         IconKind::Sliders,
         "Brightness",
-        if is_vi {
-            "Độ sáng hiển thị đầu ra của driver"
-        } else {
-            "Driver output brightness"
-        },
+        lang.pick("Độ sáng hiển thị đầu ra của driver", "Driver output brightness"),
         None,
         |ui| {
             let r = fluent_slider(ui, p, &mut color.brightness, 0.0..=100.0, 1.0, "%", 0);
@@ -152,11 +143,7 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
         p,
         IconKind::Sliders,
         "Contrast",
-        if is_vi {
-            "Độ tương phản giữa vùng sáng và vùng tối"
-        } else {
-            "Contrast ratio adjustment"
-        },
+        lang.pick("Độ tương phản giữa vùng sáng và vùng tối", "Contrast ratio adjustment"),
         None,
         |ui| {
             let r = fluent_slider(ui, p, &mut color.contrast, 0.0..=100.0, 1.0, "%", 0);
@@ -174,11 +161,10 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
         p,
         IconKind::Sliders,
         "Gamma",
-        if is_vi {
-            "Đường cong sáng trung gian (mặc định 1.00)"
-        } else {
-            "Mid-tone gamma curve (default 1.00)"
-        },
+        lang.pick(
+            "Đường cong sáng trung gian (mặc định 1.00)",
+            "Mid-tone gamma curve (default 1.00)",
+        ),
         None,
         |ui| {
             let r = fluent_slider(ui, p, &mut color.gamma, 0.5..=2.5, 0.05, "", 2);
@@ -208,11 +194,7 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
         } else {
             "Saturation"
         },
-        if is_vi {
-            "Độ rực màu sắc hiển thị"
-        } else {
-            "Color saturation / vibrance intensity"
-        },
+        lang.pick("Độ rực màu sắc hiển thị", "Color saturation / vibrance intensity"),
         None,
         |ui| {
             let r = fluent_slider(
@@ -235,11 +217,7 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
         p,
         IconKind::Sliders,
         "Hue",
-        if is_vi {
-            "Dịch chuyển tông màu (-180° đến +180°)"
-        } else {
-            "Color hue angle (-180° to +180°)"
-        },
+        lang.pick("Dịch chuyển tông màu (-180° đến +180°)", "Color hue angle (-180° to +180°)"),
         None,
         |ui| {
             let r = fluent_slider(ui, p, &mut color.hue, -180.0..=180.0, 1.0, "°", 0);
@@ -261,15 +239,15 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
             IconKind::Toggle,
             "Dynamic Contrast Enhancement (LACE)",
             if lace_ok {
-                if is_vi {
-                    "Tự cân bằng tương phản cục bộ"
-                } else {
-                    "Intel Local Adaptive Contrast Enhancement"
-                }
-            } else if is_vi {
-                "Màn hình hiện tại không hỗ trợ LACE"
+                lang.pick(
+                    "Tự cân bằng tương phản cục bộ",
+                    "Intel Local Adaptive Contrast Enhancement",
+                )
             } else {
-                "LACE is not supported on this display"
+                lang.pick(
+                    "Màn hình hiện tại không hỗ trợ LACE",
+                    "LACE is not supported on this display",
+                )
             },
             None,
             |ui| {
@@ -290,11 +268,7 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
             p,
             IconKind::Sliders,
             "Color Temperature",
-            if is_vi {
-                "Nhiệt độ màu (Kelvin)"
-            } else {
-                "Display color temperature (Kelvin)"
-            },
+            lang.pick("Nhiệt độ màu (Kelvin)", "Display color temperature (Kelvin)"),
             None,
             |ui| {
                 let r = fluent_slider(ui, p, &mut k, 4000.0..=10000.0, 100.0, " K", 0);
@@ -309,11 +283,7 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
     section_header(
         ui,
         p,
-        if is_vi {
-            "Định dạng tín hiệu màu (Wire Format)"
-        } else {
-            "Output Color Format"
-        },
+        lang.pick("Định dạng tín hiệu màu (Wire Format)", "Output Color Format"),
     );
 
     let wf_caps = owner
@@ -330,33 +300,21 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
     };
     let can_pick_depth = wf_caps.as_ref().is_some_and(|c| c.depths.len() > 1);
     let depth_desc = if can_pick_depth {
-        if is_vi { "Độ sâu màu mỗi kênh (bpc)" } else { "Bits per color channel" }
+        lang.pick("Độ sâu màu mỗi kênh (bpc)", "Bits per color channel").to_string()
     } else if let Some(d) = wf_caps.as_ref().and_then(|c| c.depths.first().copied()) {
-        if is_vi {
-            match d {
-                ColorDepth::Bpc6 => "Màn hình chỉ hỗ trợ 6 bpc",
-                ColorDepth::Bpc8 => "Màn hình chỉ hỗ trợ 8 bpc",
-                ColorDepth::Bpc10 => "Màn hình chỉ hỗ trợ 10 bpc",
-                ColorDepth::Bpc12 => "Màn hình chỉ hỗ trợ 12 bpc",
-            }
-        } else {
-            match d {
-                ColorDepth::Bpc6 => "Panel supports 6 bpc only",
-                ColorDepth::Bpc8 => "Panel supports 8 bpc only",
-                ColorDepth::Bpc10 => "Panel supports 10 bpc only",
-                ColorDepth::Bpc12 => "Panel supports 12 bpc only",
-            }
-        }
-    } else if is_vi {
-        "Driver hiện tại chưa hỗ trợ đổi trực tiếp"
+        lang.pick("Màn hình chỉ hỗ trợ {}", "Panel supports {} only").replace("{}", depth_label(d))
     } else {
-        "Direct driver change not supported on this GPU"
+        lang.pick(
+            "Driver hiện tại chưa hỗ trợ đổi trực tiếp",
+            "Direct driver change not supported on this GPU",
+        )
+        .to_string()
     };
     setting_card(
         ui,
         p,
         "Output Color Depth",
-        depth_desc,
+        &depth_desc,
         None,
         |ui| {
             ui.add_enabled_ui(can_pick_depth, |ui| {
@@ -381,33 +339,21 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
     };
     let can_pick_fmt = wf_caps.as_ref().is_some_and(|c| c.formats.len() > 1);
     let fmt_desc = if can_pick_fmt {
-        if is_vi { "Không gian màu xuất ra màn hình" } else { "Pixel format sent to display" }
+        lang.pick("Không gian màu xuất ra màn hình", "Pixel format sent to display").to_string()
     } else if let Some(f) = wf_caps.as_ref().and_then(|c| c.formats.first().copied()) {
-        if is_vi {
-            match f {
-                OutputColorFormat::Rgb => "Màn hình chỉ hỗ trợ RGB",
-                OutputColorFormat::YCbCr444 => "Màn hình chỉ hỗ trợ YCbCr444",
-                OutputColorFormat::YCbCr422 => "Màn hình chỉ hỗ trợ YCbCr422",
-                OutputColorFormat::YCbCr420 => "Màn hình chỉ hỗ trợ YCbCr420",
-            }
-        } else {
-            match f {
-                OutputColorFormat::Rgb => "Panel supports RGB only",
-                OutputColorFormat::YCbCr444 => "Panel supports YCbCr444 only",
-                OutputColorFormat::YCbCr422 => "Panel supports YCbCr422 only",
-                OutputColorFormat::YCbCr420 => "Panel supports YCbCr420 only",
-            }
-        }
-    } else if is_vi {
-        "Driver hiện tại chưa hỗ trợ đổi trực tiếp"
+        lang.pick("Màn hình chỉ hỗ trợ {}", "Panel supports {} only").replace("{}", fmt_label(f))
     } else {
-        "Direct driver change not supported on this GPU"
+        lang.pick(
+            "Driver hiện tại chưa hỗ trợ đổi trực tiếp",
+            "Direct driver change not supported on this GPU",
+        )
+        .to_string()
     };
     setting_card(
         ui,
         p,
         "Output Color Format",
-        fmt_desc,
+        &fmt_desc,
         None,
         |ui| {
             ui.add_enabled_ui(can_pick_fmt, |ui| {
@@ -430,15 +376,15 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
         p,
         "Output Dynamic Range",
         if can_pick_range {
-            if is_vi {
-                "Full (0–255) cho màn hình PC, Limited (16–235) cho TV"
-            } else {
-                "Full (0-255) for monitors, Limited (16-235) for TVs"
-            }
-        } else if is_vi {
-            "Cố định Full (0–255) trên màn hình hiện tại"
+            lang.pick(
+                "Full (0–255) cho màn hình PC, Limited (16–235) cho TV",
+                "Full (0-255) for monitors, Limited (16-235) for TVs",
+            )
         } else {
-            "Fixed to Full (0-255) on current display"
+            lang.pick(
+                "Cố định Full (0–255) trên màn hình hiện tại",
+                "Fixed to Full (0-255) on current display",
+            )
         },
         None,
         |ui| {
@@ -476,11 +422,7 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
         let res = state.apply_display_color(&disp, &color);
         state.handle_backend_result(
             res,
-            if is_vi {
-                "Đã áp dụng & lưu cấu hình màu"
-            } else {
-                "Applied & saved color settings"
-            },
+            lang.pick("Đã áp dụng & lưu cấu hình màu", "Applied & saved color settings"),
         );
     }
 }

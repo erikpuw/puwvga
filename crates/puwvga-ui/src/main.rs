@@ -7,7 +7,7 @@ mod widgets;
 
 use eframe::egui;
 use egui::{CornerRadius, Frame, Margin, RichText, Sense, Stroke, Vec2};
-use puwvga_core::{tr, TextKey};
+use puwvga_core::{tr, Language, TextKey};
 use puwvga_win32::relaunch_as_administrator;
 use state::{AppState, Page};
 use std::time::{Duration, Instant};
@@ -17,6 +17,8 @@ use widgets::{draw_icon, IconKind};
 struct PuwvgaApp {
     state: AppState,
     last_dark: Option<bool>,
+    /// Language the font fallback order was built for.
+    font_language: Language,
     focused: bool,
 }
 
@@ -24,13 +26,14 @@ impl PuwvgaApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         // The window exists (still hidden) at this point: center it before eframe shows it.
         puwvga_win32::center_process_windows();
-        configure_fonts(&cc.egui_ctx);
         let state = AppState::new(Some(cc.egui_ctx.clone()));
-        let dark = state.is_dark();
+        configure_fonts(&cc.egui_ctx, state.language);
+        let (dark, state_language) = (state.is_dark(), state.language);
         apply_fluent_visuals(&cc.egui_ctx, Palette::for_mode(dark));
         Self {
             state,
             last_dark: Some(dark),
+            font_language: state_language,
             focused: true,
         }
     }
@@ -81,6 +84,10 @@ impl eframe::App for PuwvgaApp {
         }
 
         let lang = self.state.language;
+        if self.font_language != lang {
+            configure_fonts(ctx, lang);
+            self.font_language = lang;
+        }
 
         // Left Sidebar — fixed 236px, zero black gap, strict truncation so long GPU names never overflow
         egui::SidePanel::left("puwvga_sidebar")
@@ -212,7 +219,10 @@ impl eframe::App for PuwvgaApp {
                                             ui.set_width(ui.available_width());
                                             ui.horizontal(|ui| {
                                                 ui.label(
-                                                    RichText::new("Driver yêu cầu quyền Administrator cho thao tác vừa rồi.")
+                                                    RichText::new(lang.pick(
+                                                        "Driver yêu cầu quyền Administrator cho thao tác vừa rồi.",
+                                                        "The driver needs Administrator rights for that change.",
+                                                    ))
                                                         .size(12.5)
                                                         .color(p.text_primary),
                                                 );

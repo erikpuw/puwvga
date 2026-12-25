@@ -6,7 +6,6 @@ use puwvga_core::{tr, GpuAdapterInfo, GpuRole, Language, MuxMode, TextKey};
 
 pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
     let lang = state.language;
-    let is_vi = lang == Language::Vi;
 
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
@@ -25,11 +24,7 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui.button(tr(lang, TextKey::Refresh)).clicked() {
                 state.refresh_hardware();
-                state.set_toast(if is_vi {
-                    "Đã làm mới danh sách GPU & màn hình"
-                } else {
-                    "Refreshed GPU & display list"
-                });
+                state.set_toast(lang.pick("Đã làm mới danh sách GPU & màn hình", "Refreshed GPU & display list"));
             }
         });
     });
@@ -42,11 +37,10 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
             ui,
             p,
             IconKind::Info,
-            if is_vi {
-                "Không phát hiện VGA Intel / NVIDIA / AMD"
-            } else {
-                "No Intel / NVIDIA / AMD GPU detected"
-            },
+            lang.pick(
+                "Không phát hiện VGA Intel / NVIDIA / AMD",
+                "No Intel / NVIDIA / AMD GPU detected",
+            ),
             "",
             None,
             |_| {},
@@ -58,26 +52,22 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
     if adapters.len() >= 2 {
         for pair in adapters.chunks(2) {
             ui.columns(2, |cols| {
-                render_gpu_panel(&mut cols[0], state, &pair[0], p, is_vi);
+                render_gpu_panel(&mut cols[0], state, &pair[0], p, lang);
                 if let Some(second) = pair.get(1) {
-                    render_gpu_panel(&mut cols[1], state, second, p, is_vi);
+                    render_gpu_panel(&mut cols[1], state, second, p, lang);
                 }
             });
             ui.add_space(10.0);
         }
     } else {
-        render_gpu_panel(ui, state, &adapters[0], p, is_vi);
+        render_gpu_panel(ui, state, &adapters[0], p, lang);
         ui.add_space(10.0);
     }
 
     section_header(
         ui,
         p,
-        if is_vi {
-            "Trạng thái nhanh"
-        } else {
-            "Quick Status"
-        },
+        lang.pick("Trạng thái nhanh", "Quick Status"),
     );
 
     if adapters.len() > 1 {
@@ -102,30 +92,31 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
             p,
             IconKind::List,
             "Display Mode (MUX / Optimus)",
-            if is_vi {
-                "Chọn GPU xuất hình cho màn laptop ngay trong app.\nKhông cần NVIDIA App hay NVIDIA Control Panel."
-            } else {
-                "Pick which GPU drives the laptop panel right here.\nNo NVIDIA App or NVIDIA Control Panel needed."
-            },
+            lang.pick(
+                "Chọn GPU xuất hình cho màn laptop ngay trong app.\nKhông cần NVIDIA App hay NVIDIA Control Panel.",
+                "Pick which GPU drives the laptop panel right here.\nNo NVIDIA App or NVIDIA Control Panel needed.",
+            ),
             None,
             |ui| {
                 egui::ComboBox::from_id_salt("dash_mux")
-                    .selected_text(mux_label(selected, is_vi))
+                    .selected_text(mux_label(selected, lang))
                     .show_ui(ui, |ui| {
                         for m in [MuxMode::Automatic, MuxMode::HybridOptimus, MuxMode::DiscreteGpuOnly] {
-                            ui.selectable_value(&mut selected, m, mux_label(m, is_vi));
+                            ui.selectable_value(&mut selected, m, mux_label(m, lang));
                         }
                     });
             },
         );
         // Switches through the driver's NvXDCore; if that is unavailable, open NVIDIA Control Panel.
         if selected != mode && !state.set_mux_mode(selected) {
-            state.set_toast(if !puwvga_win32::open_nvidia_control_panel() {
-                if is_vi { "Không mở được NVIDIA Control Panel".to_string() } else { "Could not open NVIDIA Control Panel".to_string() }
-            } else if is_vi {
-                format!("Chọn \"{}\" trong Manage Display mode rồi bấm Apply", mux_label(selected, false))
+            state.set_toast(if puwvga_win32::open_nvidia_control_panel() {
+                lang.pick(
+                    "Chọn \"{}\" trong Manage Display mode rồi bấm Apply",
+                    "Pick \"{}\" under Manage Display mode, then Apply",
+                )
+                .replace("{}", mux_label(selected, Language::En))
             } else {
-                format!("Pick \"{}\" under Manage Display mode, then Apply", mux_label(selected, false))
+                lang.pick("Không mở được NVIDIA Control Panel", "Could not open NVIDIA Control Panel").to_string()
             });
         }
     } else if let Some(gpu) = adapters.first() {
@@ -143,11 +134,7 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
             ui,
             p,
             IconKind::Display,
-            if is_vi {
-                "Chế độ đơn GPU (PC)"
-            } else {
-                "Single GPU Mode (Desktop)"
-            },
+            lang.pick("Chế độ đơn GPU (PC)", "Single GPU Mode (Desktop)"),
             &disp_desc,
             None,
             |ui| {
@@ -162,7 +149,7 @@ fn render_gpu_panel(
     state: &AppState,
     gpu: &GpuAdapterInfo,
     p: Palette,
-    is_vi: bool,
+    lang: Language,
 ) {
     let attached = state.displays_for_gpu(gpu).len();
     let vram_text = if gpu.dedicated_vram_mb >= 1024 {
@@ -222,23 +209,17 @@ fn render_gpu_panel(
                 metric_box(
                     &mut cols[1],
                     p,
-                    if is_vi {
-                        "Màn hình kết nối"
-                    } else {
-                        "Connected Displays"
-                    },
+                    lang.pick("Màn hình kết nối", "Connected Displays"),
                     &attached.to_string(),
                 );
             });
         });
 }
 
-fn mux_label(mode: MuxMode, is_vi: bool) -> &'static str {
-    match (mode, is_vi) {
-        (MuxMode::Automatic, true) => "Chọn tự động",
-        (MuxMode::Automatic, false) => "Automatic Select",
-        (MuxMode::HybridOptimus, _) => "Optimus (iGPU + dGPU)",
-        (MuxMode::DiscreteGpuOnly, true) => "Chỉ dùng GPU NVIDIA",
-        (MuxMode::DiscreteGpuOnly, false) => "Discrete NVIDIA GPU Only",
+fn mux_label(mode: MuxMode, lang: Language) -> &'static str {
+    match mode {
+        MuxMode::Automatic => lang.pick("Chọn tự động", "Automatic Select"),
+        MuxMode::HybridOptimus => "Optimus (iGPU + dGPU)",
+        MuxMode::DiscreteGpuOnly => lang.pick("Chỉ dùng GPU NVIDIA", "Discrete NVIDIA GPU Only"),
     }
 }

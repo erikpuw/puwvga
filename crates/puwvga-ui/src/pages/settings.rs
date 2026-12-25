@@ -1,12 +1,11 @@
 use crate::state::AppState;
 use crate::theme::Palette;
-use crate::widgets::{section_header, segmented_control, setting_card, spring_toggle};
+use crate::widgets::{language_picker, section_header, segmented_control, setting_card, spring_toggle};
 use egui::{RichText, Ui};
-use puwvga_core::{tr, Language, TextKey, ThemePreference};
+use puwvga_core::{tr, TextKey, ThemePreference};
 
 pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
     let lang = state.language;
-    let is_vi = lang == Language::Vi;
 
     ui.label(
         RichText::new(tr(lang, TextKey::SettingsTitle))
@@ -24,11 +23,7 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
     section_header(
         ui,
         p,
-        if is_vi {
-            "Giao diện & Ngôn ngữ"
-        } else {
-            "Appearance & Language"
-        },
+        lang.pick("Giao diện & Ngôn ngữ", "Appearance & Language"),
     );
 
     let mut theme_changed = false;
@@ -36,25 +31,19 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
         ui,
         p,
         tr(lang, TextKey::ThemeLabel),
-        if is_vi {
-            "Đồng bộ Windows 11 Fluent (Theo hệ thống / Tối / Sáng)"
-        } else {
-            "Windows 11 Fluent palette (System / Dark / Light)"
-        },
+        lang.pick("Theo hệ thống, tối hoặc sáng", "Follow the system, dark, or light"),
         None,
         |ui| {
-            if segmented_control(
+            theme_changed = segmented_control(
                 ui,
                 p,
                 &mut state.theme,
                 &[
-                    (ThemePreference::System, "System"),
-                    (ThemePreference::Dark, "Dark"),
-                    (ThemePreference::Light, "Light"),
+                    (ThemePreference::System, lang.pick("Hệ thống", "System")),
+                    (ThemePreference::Dark, lang.pick("Tối", "Dark")),
+                    (ThemePreference::Light, lang.pick("Sáng", "Light")),
                 ],
-            ) {
-                theme_changed = true;
-            }
+            );
         },
     );
 
@@ -63,22 +52,9 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
         ui,
         p,
         tr(lang, TextKey::LanguageLabel),
-        if is_vi {
-            "Chuyển đổi tức thì giữa Tiếng Việt và English"
-        } else {
-            "Instant switch between Vietnamese and English"
-        },
+        lang.pick("Đổi ngay, không cần mở lại app", "Changes right away, no restart needed"),
         None,
-        |ui| {
-            if segmented_control(
-                ui,
-                p,
-                &mut state.language,
-                &[(Language::Vi, "Tiếng Việt"), (Language::En, "English")],
-            ) {
-                lang_changed = true;
-            }
-        },
+        |ui| lang_changed = language_picker(ui, p, &mut state.language),
     );
 
     if theme_changed || lang_changed {
@@ -88,11 +64,7 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
     section_header(
         ui,
         p,
-        if is_vi {
-            "Preset cục bộ (JSON)"
-        } else {
-            "Local Presets (JSON)"
-        },
+        lang.pick("Preset cục bộ (JSON)", "Local Presets (JSON)"),
     );
 
     let preset_desc = format!("{}", state.preset_path.display());
@@ -101,11 +73,7 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
     setting_card(
         ui,
         p,
-        if is_vi {
-            "Lưu / Áp dụng Preset"
-        } else {
-            "Save / Apply Preset"
-        },
+        lang.pick("Lưu / Áp dụng Preset", "Save / Apply Preset"),
         &preset_desc,
         None,
         |ui| {
@@ -127,11 +95,7 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
     section_header(
         ui,
         p,
-        if is_vi {
-            "Khởi động cùng Windows (Task Scheduler)"
-        } else {
-            "Windows Startup (Task Scheduler)"
-        },
+        lang.pick("Khởi động cùng Windows", "Windows Startup"),
     );
 
     let mut startup_on = state.startup_task_enabled;
@@ -139,16 +103,11 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
     setting_card(
         ui,
         p,
-        if is_vi {
-            "Tự áp màu khi đăng nhập và mở khóa máy"
-        } else {
-            "Auto-apply color on logon and unlock"
-        },
-        if is_vi {
-            "Đăng ký tác vụ puwvga_ApplyColor (--apply-only): áp màu trong ~50 ms rồi thoát hẳn, không chạy nền"
-        } else {
-            "Registers puwvga_ApplyColor (--apply-only): re-applies color in ~50 ms and exits with zero background process"
-        },
+        lang.pick("Tự áp màu khi đăng nhập và mở khóa máy", "Auto-apply color on logon and unlock"),
+        lang.pick(
+            "Áp màu xong thoát hẳn, không chạy nền",
+            "Applies color, then exits. Nothing stays running",
+        ),
         None,
         |ui| {
             if spring_toggle(ui, p, &mut startup_on).changed() {
@@ -160,16 +119,15 @@ pub fn render(ui: &mut Ui, state: &mut AppState, p: Palette) {
         state.set_startup_task(startup_on);
     }
 
-    section_header(ui, p, if is_vi { "Thông tin" } else { "About" });
+    section_header(ui, p, lang.pick("Thông tin", "About"));
     setting_card(
         ui,
         p,
         concat!("puwvga v", env!("CARGO_PKG_VERSION")),
-        if is_vi {
-            "Pure Rust · Static VC++ CRT · Không WebView · Không Telemetry · Không chạy nền"
-        } else {
-            "Pure Rust · Static VC++ CRT · Zero WebView · Zero Telemetry · Zero Background Overhead"
-        },
+        lang.pick(
+            "Pure Rust · Static VC++ CRT · Không WebView · Không Telemetry · Không chạy nền",
+            "Pure Rust · Static VC++ CRT · Zero WebView · Zero Telemetry · Zero Background Overhead",
+        ),
         None,
         |ui| {
             ui.label(RichText::new(state.edition_label()).size(12.0).color(p.accent));

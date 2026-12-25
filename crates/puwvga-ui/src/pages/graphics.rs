@@ -176,23 +176,9 @@ fn render_descriptor_card(
     lang: Language,
     item: &mut SettingDescriptor,
 ) -> Option<SettingValue> {
-    let label = if lang == Language::Vi {
-        &item.label_vi
-    } else {
-        &item.label_en
-    };
-    let desc = if lang == Language::Vi {
-        &item.desc_vi
-    } else {
-        &item.desc_en
-    };
-    let lock = item.lock_reason.as_ref().map(|r| {
-        if lang == Language::Vi {
-            r.vi.as_str()
-        } else {
-            r.en.as_str()
-        }
-    });
+    let label = lang.pick(&item.label_vi, &item.label_en);
+    let desc = lang.pick(&item.desc_vi, &item.desc_en);
+    let lock = item.lock_reason.as_ref().map(|r| lang.pick(&r.vi, &r.en));
 
     let mut changed_value: Option<SettingValue> = None;
 
@@ -218,13 +204,7 @@ fn render_descriptor_card(
             let current_text = options
                 .iter()
                 .find(|o| o.id == selected_id)
-                .map(|o| {
-                    if lang == Language::Vi {
-                        o.label_vi.as_str()
-                    } else {
-                        o.label_en.as_str()
-                    }
-                })
+                .map(|o| lang.pick(&o.label_vi, &o.label_en))
                 .unwrap_or("—");
 
             let prev = selected_id;
@@ -232,11 +212,7 @@ fn render_descriptor_card(
                 .selected_text(current_text)
                 .show_ui(ui, |ui| {
                     for o in options {
-                        let text = if lang == Language::Vi {
-                            o.label_vi.as_str()
-                        } else {
-                            o.label_en.as_str()
-                        };
+                        let text = lang.pick(&o.label_vi, &o.label_en);
                         ui.selectable_value(&mut selected_id, o.id, text);
                     }
                 });

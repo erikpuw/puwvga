@@ -36,7 +36,7 @@
 | **Video NVIDIA** | Các mục ở hai trang Video của NVIDIA Control Panel: màu video (độ sáng, tương phản, tông màu, độ bão hòa, dải động Full/Limited, chọn giữa màu của NVIDIA hay của trình phát), làm nét cạnh, giảm nhiễu, inverse telecine và RTX Video Super Resolution (tắt, tự động, mức 1–4). Các mục này không nằm trong DRS. puwvga đọc và ghi chúng qua dịch vụ NVDisplay.Container của driver, đúng đường NVCP dùng, nên không cần quyền admin. Khi màn hình laptop chạy bằng iGPU (Optimus) thì chỉ còn Super Resolution, giống NVCP. |
 | **Thiết lập 3D và Video Intel** | Qua IGCL `ctlGetSet3DFeature` và `ctlGetSetVideoProcessingFeature`, chỉ hiện mục driver báo hỗ trợ, với miền giá trị lấy từ driver: Adaptive Tessellation, Sharpening Filter; Video: Sharpness, Noise Reduction, Adaptive Contrast Enhancement, Skin Tone, Color Correction. |
 | **Tự áp màu** | Tác vụ Task Scheduler `puwvga_ApplyColor` chạy `puwvga.exe --apply-only` khi đăng nhập hoặc mở khóa máy, áp màu xong thoát ngay. |
-| **Song ngữ, sáng tối** | Tiếng Việt / English đổi ngay trong Cài đặt. Giao diện sáng tối theo Windows 11. |
+| **Sáu ngôn ngữ, sáng tối** | Tiếng Việt, English, 简体中文, 한국어, 日本語 và ไทย, có trong cả app lẫn bộ cài. Giao diện sáng tối theo Windows 11. |
 | **Preset** | Mọi thay đổi tự lưu vào `puwvga.presets.json` cạnh file exe, hoặc `%APPDATA%\puwvga\` nếu thư mục chỉ đọc. |
 
 ### Còn khóa hoặc chưa kiểm chứng
@@ -71,7 +71,7 @@ puwvga chỉ cấu hình hiển thị và driver. App không nạp `nvml.dll`, k
 
 | Crate | Vai trò |
 |---|---|
-| `puwvga-core` | Mô hình dữ liệu, trait `GpuBackend`, `SettingDescriptor`, song ngữ VI/EN, Preset JSON. |
+| `puwvga-core` | Mô hình dữ liệu, trait `GpuBackend`, `SettingDescriptor`, sáu ngôn ngữ, Preset JSON. |
 | `puwvga-win32` | DXGI, Windows CCD (độ phân giải, scaling, ánh xạ màn hình), Gamma Ramp, theme, Task Scheduler. |
 | `puwvga-intel` | Nạp động `ControlLib.dll` (Intel IGCL). |
 | `puwvga-nvidia` | Nạp động `nvapi64.dll` và DRS. Display Mode đi qua COM `IStateData` của NvXDCore trong `NVDisplay.Container`. |

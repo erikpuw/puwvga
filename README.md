@@ -36,7 +36,7 @@
 | **NVIDIA video** | What NVIDIA Control Panel's two Video pages hold: video color (brightness, contrast, hue, saturation, Full/Limited dynamic range, NVIDIA color or the video player's), edge enhancement, noise reduction, inverse telecine, and RTX Video Super Resolution (off, auto, levels 1–4). These are not in DRS. puwvga reads and writes them through the driver's NVDisplay.Container service, the same path NVCP uses, so no administrator rights are needed. While the laptop panel runs on the iGPU (Optimus), only Super Resolution is listed, as in NVCP. |
 | **Intel 3D and video settings** | Through IGCL `ctlGetSet3DFeature` and `ctlGetSetVideoProcessingFeature`, listing only what the driver reports as supported, with the driver's own ranges: Adaptive Tessellation, Sharpening Filter; video: Sharpness, Noise Reduction, Adaptive Contrast Enhancement, Skin Tone, Color Correction. |
 | **Auto-apply color** | The `puwvga_ApplyColor` Task Scheduler task runs `puwvga.exe --apply-only` on logon and unlock, applies color and exits. |
-| **Two languages, light and dark** | Switch between Tiếng Việt and English in Settings. Light and dark theme follow Windows 11. |
+| **Six languages, light and dark** | Tiếng Việt, English, 简体中文, 한국어, 日本語 and ไทย, in both the app and the installer. Light and dark theme follow Windows 11. |
 | **Presets** | Every change is saved to `puwvga.presets.json` next to the exe, or `%APPDATA%\puwvga\` when that folder is read-only. |
 
 ### Locked or not yet verified
@@ -71,7 +71,7 @@ puwvga only configures displays and drivers. It does not load `nvml.dll`, read t
 
 | Crate | Role |
 |---|---|
-| `puwvga-core` | Data model, `GpuBackend` trait, `SettingDescriptor`, VI/EN strings, preset JSON. |
+| `puwvga-core` | Data model, `GpuBackend` trait, `SettingDescriptor`, texts in six languages, preset JSON. |
 | `puwvga-win32` | DXGI, Windows CCD (resolution, scaling, display mapping), gamma ramp, theme, Task Scheduler. |
 | `puwvga-intel` | Loads `ControlLib.dll` (Intel IGCL) at runtime. |
 | `puwvga-nvidia` | Loads `nvapi64.dll` and DRS. Display Mode goes through NvXDCore's `IStateData` COM interface in `NVDisplay.Container`. |

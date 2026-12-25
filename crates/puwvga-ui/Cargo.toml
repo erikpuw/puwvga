@@ -16,3 +16,5 @@ puwvga-nvidia = { path = "../puwvga-nvidia" }
 puwvga-amd = { path = "../puwvga-amd" }
 eframe.workspace = true
 egui.workspace = true
+memmap2 = "0.9"
+ttf-parser = "0.25"
